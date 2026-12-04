@@ -1,3 +1,5 @@
+import { BACKGROUND_NATIVE, BACKGROUND_PROGRAM } from "./background-scripts";
+
 // Fixed JXA programs run with `osascript -l JavaScript -e <script> <json>`. Model text never becomes
 // script source: each program reads its one argument with JSON.parse and prints one JSON value.
 // Event type, button, and flag numbers are CoreGraphics constants written out, because the JXA
@@ -354,7 +356,9 @@ function run(argv) {
   return JSON.stringify({ written: true });
 }`;
 
-export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility } as const;
+const background = `${BACKGROUND_NATIVE}\n${ENCLOSING_APPS}\n${BACKGROUND_PROGRAM}\nfunction run(argv) { return JSON.stringify(runBackground(backgroundNative, JSON.parse(argv[0]))); }`;
+
+export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background } as const;
 export type ScriptName = keyof typeof SCRIPTS;
 
 // One long-lived osascript that runs the fixed programs above on request, so each call costs about

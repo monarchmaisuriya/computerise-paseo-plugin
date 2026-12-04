@@ -1,7 +1,7 @@
 {
   "name": "computerise",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.10.0",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -13,12 +13,13 @@
     "server/",
     "shared/",
     "!**/*.test.ts",
-    "!server/test-*.ts"
+    "!server/test-*"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.server.json",
     "test": "vitest run",
-    "test:live": "COMPUTERISE_LIVE=1 vitest run server/engine.live.test.ts"
+    "test:live": "COMPUTERISE_LIVE=1 vitest run server/engine.live.test.ts",
+    "test:background-live": "COMPUTERISE_BACKGROUND_LIVE=1 vitest run server/background.live.test.ts"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.19.1",

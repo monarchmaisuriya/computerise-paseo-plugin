@@ -50,6 +50,7 @@ const PROMPT_SECTION = [
   "- Every action reports what changed in the front window's controls, numbered for your next action, or that nothing visible to the accessibility tree changed. Pass screenshot: true to also see an image of the result.",
   "- To act on a control listed by ui_snapshot, pass element: <its number> to click, move, or scroll instead of x and y. If the control changed, the action is refused; take a new ui_snapshot.",
   "- For web pages in Paseo's browser, prefer the browser_* tools.",
+  "- For native apps while the user keeps working, prefer list_windows -> read_window -> act_window. These tools target the exact observed window without activation, global keys, cursor movement, or clipboard changes. Use press/set_value/insert_text/scroll only when the listed control supports it. Never fall back to foreground tools without the user's permission. An accepted accessibility action is not proof of the intended effect; read its returned state.",
   PROMPT_SECTION_END,
 ].join("\n");
 
@@ -277,7 +278,8 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   const releaseLease = async ({ agent }: { agent: { id: string } }, { paseo: api }: { paseo: PaseoApi }) => {
     remember(api);
     if (!runtime) return;
-    const { lease, scopes, approvals } = await runtime;
+    const { lease, scopes, approvals, computer } = await runtime;
+    computer.clearBackground(agent.id);
     approvals.cancelFor(agent.id);
     lease.release(agent.id);
     scopes.clear(agent.id);
@@ -292,7 +294,8 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   server.on("agent.archived", async ({ agent }, { paseo: api }) => {
     remember(api);
     if (!runtime) return;
-    const { lease, calls, rates, seats, control, scopes, elements, approvals } = await runtime;
+    const { lease, calls, rates, seats, control, scopes, elements, approvals, computer } = await runtime;
+    computer.clearBackground(agent.id);
     approvals.cancelFor(agent.id);
     lease.release(agent.id);
     scopes.clear(agent.id);

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { ScreenRecording } from "../shared/contracts";
+import { backgroundResultSchema, backgroundStateSchema, backgroundWindowSchema, type BackgroundAction, type BackgroundState, type BackgroundWindow } from "./background";
 import type { ScriptName } from "./engine-scripts";
 import { modifierFlags, parseKeyCombo } from "./keys";
 import { perCallScripts, type ScriptRunner } from "./script-host";
@@ -168,6 +169,19 @@ export class MacEngine {
 
   status(): Promise<ScreenStatus> {
     return this.script("status", {}, statusSchema);
+  }
+
+  async backgroundWindows(): Promise<BackgroundWindow[]> {
+    return (await this.script("background", { kind: "list" }, z.object({ windows: z.array(backgroundWindowSchema) }))).windows;
+  }
+
+  backgroundRead(window: BackgroundWindow): Promise<BackgroundState> {
+    return this.script("background", { kind: "read", pid: window.pid, windowId: window.id, identity: window }, backgroundStateSchema);
+  }
+
+  backgroundAct(state: BackgroundState, element: number, action: BackgroundAction, text?: string) {
+    requireIntIn("element", element, 1, state.elements.length);
+    return this.script("background", { kind: "act", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, action, text }, backgroundResultSchema);
   }
 
   async openPrivacySettings(pane: PrivacyPane): Promise<void> {
