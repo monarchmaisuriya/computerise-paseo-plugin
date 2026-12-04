@@ -1,7 +1,7 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const modeSchema = z.enum(["off", "ask", "auto"]);
+export const modeSchema = z.enum(["off", "ask", "auto", "bypass"]);
 export type Mode = z.infer<typeof modeSchema>;
 
 // How long an approval card waits for the user. A card also never waits longer than the agent's own

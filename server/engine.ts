@@ -82,7 +82,7 @@ export type ScreenStatus = z.infer<typeof statusSchema>;
 export type Display = z.infer<typeof displaySchema>;
 export type WindowOwner = NonNullable<z.infer<typeof windowOwnerSchema>>;
 // What decides an app's block level: its bundle id and the apps whose bundles contain it.
-export type WindowIdentity = { bundleId: string | null; within: readonly string[] };
+export type WindowIdentity = { bundleId: string | null; within: readonly string[]; pid?: number };
 export type AppInfo = NonNullable<z.infer<typeof appSchema>>;
 export type ScreenWindow = z.infer<typeof screenWindowsSchema>[number];
 export type UiSnapshot = z.infer<typeof snapshotSchema>;
@@ -209,7 +209,7 @@ export class MacEngine {
   // owners are the apps the caller checked at each point; the script refuses to post if another
   // app's window is there when it runs.
   private async pointer(input: object, owners: readonly (Point & WindowIdentity)[], end: Point): Promise<void> {
-    const expect = owners.map(({ x, y, bundleId, within }) => ({ x, y, bundleId, within }));
+    const expect = owners.map(({ x, y, bundleId, within, pid }) => ({ x, y, bundleId, within, ...(pid === undefined ? {} : { pid }) }));
     requireCursorAt(await this.script("pointer", { ...input, expect }, pointSchema), end);
   }
 

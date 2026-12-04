@@ -6,8 +6,9 @@ describe("computer controls", () => {
     expect(parseComputerCommand("ask")).toEqual({ kind: "mode", mode: "ask" });
     expect(parseComputerCommand(" AUTO ")).toEqual({ kind: "mode", mode: "auto" });
     expect(parseComputerCommand("off")).toEqual({ kind: "mode", mode: "off" });
+    expect(parseComputerCommand(" BYPASS ")).toEqual({ kind: "mode", mode: "bypass" });
     expect(parseComputerCommand("status")).toEqual({ kind: "status" });
-    expect(() => parseComputerCommand("")).toThrow("Expected /computer off, ask, auto, or status");
+    expect(() => parseComputerCommand("")).toThrow("Expected /computer off, ask, auto, bypass, or status");
     expect(() => parseComputerCommand("on")).toThrow('Unknown computer mode "on"');
   });
 
@@ -15,5 +16,6 @@ describe("computer controls", () => {
     expect(nextMode("off")).toBe("ask");
     expect(nextMode("ask")).toBe("auto");
     expect(nextMode("auto")).toBe("off");
+    expect(nextMode("bypass")).toBe("off");
   });
 });

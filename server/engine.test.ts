@@ -145,6 +145,12 @@ describe("identifying apps", () => {
 });
 
 describe("pointer and keyboard actions", () => {
+  it("preserves the checked process identity through the pointer request", async () => {
+    const mac = fakeMac();
+    await engineOn(mac).move({ x: 400, y: 220 }, { ...OWNER, pid: 42 });
+    const pointer = mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "pointer");
+    expect(scriptInput(pointer!).expect).toEqual([{ x: 400, y: 220, bundleId: "com.apple.TextEdit", within: [], pid: 42 }]);
+  });
   it("clicks with the button, count, and modifier flags it was given", async () => {
     const mac = fakeMac();
     await engineOn(mac).click({ x: 400, y: 220 }, { button: "right", count: 2, modifiers: ["cmd", "shift"] }, OWNER);

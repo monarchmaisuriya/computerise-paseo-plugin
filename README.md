@@ -1,12 +1,12 @@
 <img src="computerise.png" width="160" alt="Computerise logo">
 
-Version 0.8.1 checks its development contracts against Paseo SDK 0.19.1. Runtime requirements and approval, lease, worker-exclusion and stop behavior are unchanged.
+Version 0.9.0 adds explicit Bypass approvals, clearer permission and readiness controls, process-aware pointer checks, and a keyboard receiver check before each character. Requires Paseo 0.19.1 or later.
 
 # Computerise
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.8.1**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.9.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -21,7 +21,7 @@ Current release: **v0.8.1**. Computerise follows [Semantic Versioning](https://s
 - Pointer position and short waits
 - An optional screenshot returned with any input action (`screenshot: true`)
 - One long-lived engine process, so each step takes milliseconds instead of a new process
-- Per-agent `off`, `ask`, and `auto` modes
+- Per-agent `off`, `ask`, `auto`, and explicitly selected `bypass` modes
 - Allow and Deny cards in agent chats, plus "Allow <app> this turn" for pointer actions; each waiting request also shows a desktop notification naming the chat
 - A one-agent-at-a-time screen lease
 - Mandatory built-in blocks for Paseo, terminals, code-running apps, System Settings, and password managers, which also cover the apps inside their bundles
@@ -34,7 +34,7 @@ Plugins' helper workers, which run in Paseo's `plugin-data/<plugin>/workers` fol
 ## Requirements
 
 - macOS
-- Paseo 0.13.0 or later
+- Paseo 0.19.1 or later
 - **Accessibility** permission for Paseo
 - **Screen & System Audio Recording** permission for Paseo
 
@@ -47,6 +47,7 @@ In an agent composer:
 ```text
 /computer ask
 /computer auto
+/computer bypass
 /computer off
 /computer status
 ```
@@ -77,3 +78,17 @@ index.client.tsx  -> client UI
 index.server.ts   -> daemon policy and MCP server
 shared/           -> validated contracts and blocklist data
 ```
+
+## Bypass approvals
+
+Choose **Bypass approvals** in the Computer panel or workspace header, or use `/computer bypass`. No input action asks for approval, including Command, Control, and Option shortcuts. Automatic mode still asks for those shortcuts. Bypass is never the default and normal mode cycling never enters it.
+
+Stop, caller identity, the exclusive screen lease, rate limits, capture masking, and direct target app blocks remain enforced. Global shortcuts can invoke other apps, including blocked apps, so direct target blocks do not contain their effects. Only use Bypass for an agent you trust. Changing Bypass to a lower mode interrupts its running input and rechecks queued shortcuts.
+
+The panel distinguishes missing permissions from readiness, includes background agents across every list page, names the controlling agent, and labels screenshots as historical rather than live. Action results distinguish sending input from verifying the intended effect. Pointer input checks the process as well as the app immediately before posting; typing checks the foreground receiver before every character. Foreground input is still global and a nonactivating panel may receive keys without becoming the front app. This is not background window control.
+
+### Rollback from Bypass
+
+Before installing an older release, change every Bypass agent to Ask. Older clients and releases cannot read the new mode. Update the daemon and connected app together before selecting Bypass.
+
+If an older client cannot open the controls, disable Computerise with the CLI, back up its private `control.json`, and replace only mode values equal to `bypass` with `ask`. Keep all other fields intact. Install the previous revision, enable the plugin, and check its running status. The control file lives in Computerise's plugin-data folder under the selected Paseo home. Do not edit files inside the managed plugin checkout.

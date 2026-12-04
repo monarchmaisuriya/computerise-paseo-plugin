@@ -107,7 +107,7 @@ function run(argv) {
   var a = JSON.parse(argv[0]);
   for (var i = 0; i < a.expect.length; i++) {
     var e = a.expect[i], o = windowOwnerAt(e.x, e.y);
-    if (o === null || o.bundleId !== e.bundleId || JSON.stringify(o.within) !== JSON.stringify(e.within)) {
+    if (o === null || (e.pid !== undefined && o.pid !== e.pid) || o.bundleId !== e.bundleId || JSON.stringify(o.within) !== JSON.stringify(e.within)) {
       throw new Error('The window under (' + e.x + ', ' + e.y + ') changed before the input, so nothing was done; take a new screenshot');
     }
   }
@@ -142,12 +142,12 @@ function run(argv) {
 
 // Text goes as one UTF-16 unit per key event, which typed emoji and quotes exactly in the spike.
 // Keys go to whichever app is in front, so the app the caller checked is checked again before the
-// first key and every few keys after it: if the user brings another app forward mid-typing (say a
+// first key and before every character after it: if the user brings another app forward mid-typing (say a
 // terminal), the rest is never posted. The error names the app and counts keys, never the text.
 const keyboard = String.raw`
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
-var HID_TAP = 0, CHECK_EVERY = 20;
+var HID_TAP = 0;
 function requireReceiver(receiver, done, total, what) {
   $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.001));
   var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -168,7 +168,7 @@ function run(argv) {
   var a = JSON.parse(argv[0]);
   if (a.kind === 'text') {
     for (var i = 0; i < a.units.length; i++) {
-      if (i % CHECK_EVERY === 0) requireReceiver(a.receiver, i, a.units.length, 'typing');
+      requireReceiver(a.receiver, i, a.units.length, 'typing');
       postKey(0, true, 0, a.units[i]);
       postKey(0, false, 0, a.units[i]);
       delay(0.01);

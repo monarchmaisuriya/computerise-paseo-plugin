@@ -1,11 +1,12 @@
 {
   "name": "computerise",
   "private": true,
-  "version": "0.8.1",
+  "version": "0.9.0",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
     "computerise.png",
+    "assets/",
     "index.client.tsx",
     "index.server.ts",
     "client/",
