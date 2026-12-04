@@ -1,5 +1,7 @@
 <img src="computerise.png" width="160" alt="Computerise logo">
 
+Version 0.8.1 checks its development contracts against Paseo SDK 0.19.1. Runtime requirements and approval, lease, worker-exclusion and stop behavior are unchanged.
+
 # Computerise
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
