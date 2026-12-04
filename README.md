@@ -6,7 +6,7 @@ Version 0.9.0 adds explicit Bypass approvals, clearer permission and readiness c
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.9.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.10.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -92,3 +92,15 @@ The panel distinguishes missing permissions from readiness, includes background 
 Before installing an older release, change every Bypass agent to Ask. Older clients and releases cannot read the new mode. Update the daemon and connected app together before selecting Bypass.
 
 If an older client cannot open the controls, disable Computerise with the CLI, back up its private `control.json`, and replace only mode values equal to `bypass` with `ask`. Keep all other fields intact. Install the previous revision, enable the plugin, and check its running status. The control file lives in Computerise's plugin-data folder under the selected Paseo home. Do not edit files inside the managed plugin checkout.
+
+## Background native windows
+
+Use `list_windows` to discover native app windows, `read_window` with its `pid` and `window_id`, then `act_window` with an element number from that read. These tools do not activate apps, move the real pointer, send global keys, or change the clipboard. The original screen-coordinate tools remain foreground tools; use the new window tools when you want to keep working in another app. Existing agents need to be recreated to receive the additional tools.
+
+Supported background actions are `press`, `set_value` (replace an editable value), `insert_text` (replace the observed selection, or insert at its cursor), and `scroll_up`, `scroll_down`, `scroll_left`, `scroll_right` when the control advertises a supported accessibility action. Scrollbars may expose increment/decrement actions; apps that do not expose scrolling refuse instead of using the real mouse. Canvas clicks, hover, drag, arbitrary key chords, minimized windows, and windows on other Spaces are not supported by this path.
+
+The window is bound to its process launch identity, window ID, bounds, and a fresh control signature. A closed/moved window, restarted process, changed control value or selection requires another read. Observations expire after 120 seconds and clear on mode changes, Stop, turn end, or close. Ambiguous window matching refuses. Secure fields cannot be read or edited, and text editing refuses values longer than the 2000-unit observation bound. Identical replacement controls with identical public attributes cannot be distinguished.
+
+Ask still requests approval for background input. Bypass skips approval only; direct target blocks, Stop, identity, rate limits and the one-agent lease still apply. Reads never inspect the unrelated foreground app. Each accepted action returns the selected window's state, not a foreground snapshot. An accepted accessibility action is not proof that the intended task succeeded. An app can activate itself as a consequence of an action; the tool reports a focus/pointer change instead of hiding it or automatically retrying.
+
+Run `npm run test:background-live` on macOS with existing Accessibility permission to build a disposable native fixture and verify background read, replacement, insertion, and checkbox press while measuring foreground and pointer. The fixture requires local Xcode Command Line Tools for tests only; the shipped plugin adds no compiler or native-helper dependency.

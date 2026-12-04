@@ -21,6 +21,9 @@ import { TokenAuthority } from "./tokens";
 import { PLUGIN_VERSION } from "./version";
 
 const TOOL_ARGS: Record<string, Record<string, unknown>> = {
+  list_windows: {},
+  read_window: { pid: 42, window_id: 7 },
+  act_window: { pid: 42, window_id: 7, element: 1, action: "press" },
   screenshot: {},
   zoom: { region: [0, 0, 100, 100] },
   ui_snapshot: {},
@@ -39,7 +42,7 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
 // status reports plugin state, so it answers while computer use is off or stopped.
 const SCREEN_TOOLS = Object.keys(TOOL_ARGS).filter((tool) => tool !== "status");
 
-const READ_ONLY_TOOLS = ["cursor_position", "screenshot", "status", "ui_snapshot", "wait", "zoom"];
+const READ_ONLY_TOOLS = ["cursor_position", "list_windows", "read_window", "screenshot", "status", "ui_snapshot", "wait", "zoom"];
 
 describe("the computer MCP endpoint", () => {
   let mac: ReturnType<typeof fakeEngine>;
@@ -135,6 +138,116 @@ describe("the computer MCP endpoint", () => {
     expect(await call(client, "key", { keys: "cmd+s" })).toMatchObject({ isError: false });
     expect(rows).toEqual([]);
     expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
+  });
+
+  describe("background windows", () => {
+    it("reads and edits another app without activation or foreground reads", async () => {
+      const client = await agent("agent-x", "bypass");
+      mac.screen.front = NOTES;
+      expect(await call(client, "read_window")).toMatchObject({ isError: false, text: expect.stringContaining("Window 7 of TextEdit") });
+      expect(await call(client, "act_window")).toMatchObject({ isError: false, text: expect.stringContaining("Background action accepted") });
+      expect(mac.calls.filter((entry) => ["activate", "click", "key", "type", "uiSnapshot", "screenshot"].includes(entry.method))).toEqual([]);
+      expect(mac.screen.front).toBe(NOTES);
+      expect(mac.screen.cursor).toEqual({ x: 500, y: 500 });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toHaveLength(1);
+    });
+
+    it("requires approval in Ask without bringing the window forward", async () => {
+      const client = await agent("agent-x", "ask");
+      await call(client, "read_window");
+      const waiting = call(client, "act_window");
+      const { row } = await nextRow(1);
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+      approvals.answer(row.requestId, "agent-x", true);
+      expect(await waiting).toMatchObject({ isError: false });
+      expect(mac.calls.filter((entry) => entry.method === "activate")).toEqual([]);
+    });
+
+    it("does not let another agent reuse the owner's observation", async () => {
+      const ownerClient = await agent("agent-x", "bypass");
+      const outsider = await agent("agent-y", "bypass");
+      await call(ownerClient, "read_window");
+      lease.release("agent-x");
+      expect(await call(outsider, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("refuses directly blocked apps before background input", async () => {
+      const client = await agent("agent-x", "bypass");
+      mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...PASEO }];
+      await call(client, "read_window", { pid: PASEO.pid, window_id: 7 });
+      expect(await call(client, "act_window", { pid: PASEO.pid, window_id: 7, element: 1, action: "press" })).toMatchObject({ isError: true, text: expect.stringContaining("blocked for input") });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("does not read the foreground even when it is blocked from view", async () => {
+      const client = await agent("agent-x", "auto");
+      mac.screen.front = ONE_PASSWORD;
+      expect(await call(client, "read_window")).toMatchObject({ isError: false });
+      expect(mac.calls.filter((entry) => entry.method === "uiSnapshot")).toEqual([]);
+    });
+
+    it("refuses a window moved after the observation", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], x: 100 }];
+      expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("window changed") });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("withdraws a pending background action on Stop", async () => {
+      const client = await agent("agent-x", "ask");
+      await call(client, "read_window");
+      const waiting = call(client, "act_window");
+      await nextRow(1);
+      await computer.stopAll();
+      expect(await waiting).toMatchObject({ isError: true });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("refuses a replaced process after approval", async () => {
+      const client = await agent("agent-x", "ask");
+      await call(client, "read_window");
+      const waiting = call(client, "act_window");
+      const { row } = await nextRow(1);
+      mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], instance: "next-launch" }];
+      approvals.answer(row.requestId, "agent-x", true);
+      expect(await waiting).toMatchObject({ isError: true });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("does not restore an observation after a mode change during its read", async () => {
+      const client = await agent("agent-x", "bypass");
+      const read = mac.engine.backgroundRead;
+      mac.engine.backgroundRead = async (window) => {
+        const state = await read(window);
+        await computer.setMode("agent-x", "auto");
+        return state;
+      };
+      expect(await call(client, "read_window")).toMatchObject({ isError: true, text: expect.stringContaining("revoked") });
+      expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+    });
+
+    it("does not accept a previous turn's in-flight background read", async () => {
+      const client = await agent("agent-x", "bypass");
+      const read = mac.engine.backgroundRead;
+      mac.engine.backgroundRead = async (window) => {
+        const state = await read(window);
+        lease.release("agent-x");
+        lease.take("agent-x");
+        return state;
+      };
+      expect(await call(client, "read_window")).toMatchObject({ isError: true, text: expect.stringContaining("screen was released") });
+      expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+    });
+
+    it("requires a fresh read after an uncertain background action error", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      mac.engine.backgroundAct = async () => { throw new Error("Effect unknown"); };
+      expect(await call(client, "act_window")).toMatchObject({ isError: true });
+      expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+    });
   });
 
   it("still blocks directly targeted apps in Bypass", async () => {
