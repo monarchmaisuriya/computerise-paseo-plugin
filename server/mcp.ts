@@ -5,6 +5,7 @@ import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/proto
 import { CancelledNotificationSchema, type ServerNotification, type ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Mode, Settings } from "../shared/contracts";
+import { MODE_DESCRIPTIONS } from "../shared/modes";
 import { type Approvals, type ApprovalScopes, singleApp } from "./approvals";
 import type { AuditLog } from "./audit";
 import { center, describeChange, describeElement, type ElementTables, type ExpectedElement, matchLive, pickElement } from "./elements";
@@ -171,7 +172,7 @@ function where(target: Target): string {
 }
 
 function sameApps(a: AppRef[], b: AppRef[]): boolean {
-  return a.length === b.length && a.every((app, i) => app.bundleId === b[i].bundleId);
+  return a.length === b.length && a.every((app, i) => app.bundleId === b[i].bundleId && app.pid === b[i].pid);
 }
 
 function shownText(text: string): string {
@@ -305,9 +306,11 @@ export class ComputerMcp {
   // Checked before anything touches the Mac and again right before the input is posted: a Stop, Off,
   // a switch to ask for an action nobody approved, the end of the turn, or a client that stopped
   // waiting refuses the action.
-  private requireMayAct(agentId: string, approved: boolean, turn: number, signal: AbortSignal | undefined): void {
+  private requireMayAct(agentId: string, approved: boolean, turn: number, signal: AbortSignal | undefined, shortcut = false): void {
     if (signal?.aborted) throw new Refusal(CLIENT_GONE);
-    if (this.requireRunning(agentId) === "ask" && !approved) throw new Refusal("The agent was switched to ask mode while this action waited; nothing was done");
+    const mode = this.requireRunning(agentId);
+    if (mode === "ask" && !approved) throw new Refusal("The agent was switched to ask mode while this action waited; nothing was done");
+    if (mode === "auto" && shortcut && !approved) throw new Refusal("This shortcut needs approval in Automatic mode; nothing was done. Request it again");
     this.requireTurn(agentId, turn);
   }
 
@@ -336,7 +339,7 @@ export class ComputerMcp {
   private async appAt(point: Point): Promise<AppRef> {
     const owner = await this.options.engine.windowAt(point);
     if (owner === null) throw new Refusal(`No window is under ${at(point)}; take a new screenshot`);
-    return { bundleId: owner.bundleId, name: owner.name, within: owner.within };
+    return { bundleId: owner.bundleId, name: owner.name, within: owner.within, pid: owner.pid };
   }
 
   // Approving in Paseo makes Paseo the front app, so the working app is brought back before acting.
@@ -376,7 +379,8 @@ export class ComputerMcp {
     const planned = await spec.target(agentId, args, working, null);
     this.requireInputAllowed(planned.apps, settings);
     const description = spec.describe(args, planned);
-    const asks = mode === "ask" || spec.alwaysAsks?.(args) === true;
+    const shortcut = spec.alwaysAsks?.(args) === true;
+    const asks = mode === "ask" || (mode === "auto" && shortcut);
     if (asks && !(spec.scopable && scopes.covers(agentId, planned.apps))) {
       // Planning awaited, so the turn may have ended; a card shown now would outlive it.
       this.requireTurn(agentId, turn);
@@ -399,7 +403,7 @@ export class ComputerMcp {
       if (decision === "allow-app" && scopeApp) scopes.allow(agentId, scopeApp.bundleId);
     }
     return this.exclusive(async () => {
-      this.requireMayAct(agentId, asks, turn, signal);
+      this.requireMayAct(agentId, asks, turn, signal, shortcut);
       if (spec.needsWorkingApp && working !== null) await this.bringForward(working);
       const actual = await spec.target(agentId, args, working, planned);
       if (!sameApps(planned.apps, actual.apps)) throw new Refusal("The screen changed while waiting; take a new screenshot");
@@ -414,7 +418,7 @@ export class ComputerMcp {
       const max = this.options.elements.get(agentId)?.max ?? SNAPSHOT_ELEMENTS;
       const before = actual.live && actual.element ? { pid: actual.element.pid, elements: actual.live.elements } : await this.controlsBefore(executionStatus, executionSettings, max);
       // The read above can take seconds, so everything is checked again right before the input.
-      this.requireMayAct(agentId, asks, turn, signal);
+      this.requireMayAct(agentId, asks, turn, signal, shortcut);
       const interrupt = () => this.options.engine.interrupt();
       signal?.addEventListener("abort", interrupt, { once: true });
       try {
@@ -424,7 +428,7 @@ export class ComputerMcp {
       }
       spec.after?.(agentId, args, actual);
       const observed: Observed = { before, max };
-      return { content: textContent(`Done: ${description}`), target: actual.apps.map((app) => app.bundleId).join(","), observed };
+      return { content: textContent(`Done: ${description}\nInput was sent; the intended effect is not verified. Check the observed state below before continuing.`), target: actual.apps.map((app) => app.bundleId).join(","), observed };
     });
   }
 
@@ -501,7 +505,7 @@ export class ComputerMcp {
     const working = lease.workingApp(agentId);
     const table = elements.get(agentId);
     return [
-      `Mode: ${mode === "off" ? "off; the user can turn it on with /computer ask or /computer auto" : mode === "ask" ? "ask (the user approves each input action)" : "auto (input actions run without approval)"}`,
+      `Mode: ${mode === "off" ? "off; the user can turn it on with /computer ask or /computer auto" : `${mode} (${MODE_DESCRIPTIONS[mode]})`}`,
       control.stopped() ? "Stopped by the user; they can resume it from the Computer panel" : "Not stopped",
       `Screen: ${holder === null ? "free" : holder === agentId ? "held by you" : `held by agent ${await this.options.agentTitle(holder)}`}`,
       `Accessibility: ${accessibility}`,

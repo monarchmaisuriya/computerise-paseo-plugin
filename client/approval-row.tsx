@@ -15,16 +15,17 @@ export function ApprovalRow({ agentId, item, theme }: PluginTimelineItemProps<Da
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${label} computer action: ${item.data.action}`}
+      accessibilityState={{ disabled: !pending || decision.isPending }}
       disabled={!pending || decision.isPending}
       onPress={() => decision.mutate({ allow, scope })}
-      style={{ borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, opacity: pending ? 1 : 0.6, backgroundColor: primary ? theme.colors.accent : theme.colors.surface2 }}
+      style={{ minHeight: 44, justifyContent: "center", borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, opacity: pending && !decision.isPending ? 1 : 0.6, backgroundColor: primary ? theme.colors.accent : theme.colors.surface2 }}
     >
       <Text style={{ color: primary ? theme.colors.accentForeground : theme.colors.foreground }}>{label}</Text>
     </Pressable>
   );
   return (
     <View style={{ borderWidth: 1, borderColor: theme.colors.border, borderRadius: 10, padding: 12, gap: 8, backgroundColor: theme.colors.surface1 }}>
-      <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Computer action</Text>
+      <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.foreground, fontWeight: "600" }}>{decision.isPending ? "Sending your decision" : pending ? "Computer action needs approval" : `Computer action: ${item.data.status}`}</Text>
       <Text style={{ color: theme.colors.foreground }}>{item.data.action}</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Target: {item.data.app} · {item.data.status}</Text>
       {pending && (

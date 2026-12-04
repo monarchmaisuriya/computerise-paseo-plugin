@@ -4,7 +4,17 @@
   "icon": "computerise.png",
   "description": "Desktop computer use for any Paseo agent, asking before each input action unless you change an agent's mode.",
   "requirements": {
-    "paseo": ">=0.13.0"
+    "paseo": ">=0.19.1"
   },
-  "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]]
+  "build": [
+    [
+      "npm",
+      "ci",
+      "--omit=dev",
+      "--ignore-scripts"
+    ]
+  ],
+  "media": [
+    "assets/screenshot.png"
+  ]
 }

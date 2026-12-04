@@ -1,9 +1,10 @@
 import type { PluginButton, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { modeSchema, panelStatusRpc, setModeRpc, type Mode } from "../shared/contracts";
+import { MODE_LABELS } from "../shared/modes";
 import type { ApprovalNotices } from "./approval-notices";
 
-const LABEL: Record<Mode, string> = { off: "Computer off", ask: "Computer asks", auto: "Computer auto" };
-const CHOICE: Record<Mode, string> = { off: "Off", ask: "Ask before actions", auto: "Automatic" };
+const LABEL: Record<Mode, string> = { off: "Computer off", ask: "Computer asks", auto: "Computer auto", bypass: "Computer bypass" };
+const CHOICE = { ...MODE_LABELS, bypass: "Bypass approvals (global shortcuts unrestricted)" };
 
 const title = (count: number) => (count === 1 ? "Computer-use mode for this workspace's chat" : `Computer-use mode for all ${count} chats in this workspace`);
 // The mode every chat in the workspace is in, or null while they differ.
@@ -48,6 +49,7 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
   const refresh = async () => {
     if (disposed) return;
     const status = await client.rpc(panelStatusRpc, {});
+    if (disposed) return;
     const workspaces = new Map<string, { chatIds: string[]; modes: Mode[] }>();
     for (const chat of chats.values()) {
       if (!Object.hasOwn(status.modes, chat.id)) continue;

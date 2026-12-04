@@ -15,8 +15,8 @@ export default function contribute(client: PluginClientContext) {
     client.addTimelineRenderer({ kind: APPROVAL_ROW_KIND, version: 1, schema: approvalRowSchema, Component: ApprovalRow }),
     client.addSlashCommand({
       name: "computer",
-      description: "Turn computer use off, ask before actions, allow automatically, or show status",
-      argumentHint: "off | ask | auto | status",
+      description: "Set computer permissions: off, ask, automatic, bypass approvals, or status",
+      argumentHint: "off | ask | auto | bypass | status",
       context: "agent",
       async onSubmit({ args, agent, rpc, openPanel }) {
         const command = parseComputerCommand(args);

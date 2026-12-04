@@ -8,7 +8,7 @@ export const DEFAULT_MODE: Mode = "ask";
 
 export type BlockLevel = "none" | "no-input" | "no-view";
 // within lists the bundle ids of the app bundles that contain the app, innermost first.
-export type AppRef = { bundleId: string | null; name: string; within: readonly string[] };
+export type AppRef = { bundleId: string | null; name: string; within: readonly string[]; pid?: number };
 export type Point = { x: number; y: number };
 
 const STRICTNESS: readonly BlockLevel[] = ["none", "no-input", "no-view"];
@@ -149,7 +149,7 @@ export class Failsafe {
 }
 
 // How much each mode allows; a lower rank never allows anything a higher one does not.
-export const MODE_RANK: Record<Mode, number> = { off: 0, ask: 1, auto: 2 };
+export const MODE_RANK: Record<Mode, number> = { off: 0, ask: 1, auto: 2, bypass: 3 };
 
 // version 2: an agent without a saved mode is in DEFAULT_MODE. Files without it are older, when
 // such an agent was off.

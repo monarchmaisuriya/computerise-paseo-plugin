@@ -1,0 +1,38 @@
+import { runInNewContext } from "node:vm";
+import { describe, expect, it } from "vitest";
+import { SCRIPTS } from "./engine-scripts";
+
+describe("the fixed input scripts at the macOS boundary", () => {
+  it("posts no pointer events when the process changes within the same bundle", () => {
+    const posts: unknown[] = [];
+    const script = `${SCRIPTS.pointer}\nwindowOwnerAt = function () { return { pid: 99, bundleId: 'com.apple.TextEdit', within: [] }; };\nrun([JSON.stringify(input)]);`;
+    expect(() => runInNewContext(script, {
+      ObjC: { import() {} },
+      $: { CGEventCreateMouseEvent: () => ({}), CGEventSetFlags() {}, CGEventPost: (...args: unknown[]) => posts.push(args), CGEventGetLocation: () => ({ x: 50, y: 50 }), CGEventCreate: () => ({}) },
+      delay() {},
+      input: { action: "move", x: 50, y: 50, expect: [{ x: 50, y: 50, pid: 42, bundleId: "com.apple.TextEdit", within: [] }] },
+    })).toThrow("changed before the input");
+    expect(posts).toEqual([]);
+  });
+
+  it("stops before the next typed character when the foreground app changes", () => {
+    const posts: unknown[] = [];
+    let reads = 0;
+    const context = {
+      ObjC: { import() {}, unwrap: (value: unknown) => value },
+      Ref: () => ({}),
+      delay() {},
+      $: {
+        NSRunLoop: { currentRunLoop: { runUntilDate() {} } },
+        NSDate: { dateWithTimeIntervalSinceNow() {} },
+        NSWorkspace: { sharedWorkspace: { get frontmostApplication() { reads += 1; return { isNil: () => false, bundleIdentifier: reads === 1 ? "com.apple.TextEdit" : "com.apple.Notes" }; } } },
+        CGEventCreateKeyboardEvent: () => ({}),
+        CGEventKeyboardSetUnicodeString() {},
+        CGEventSetFlags() {},
+        CGEventPost: (...args: unknown[]) => posts.push(args),
+      },
+    };
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nrun([JSON.stringify({ kind: 'text', units: [65, 66, 67], receiver: 'com.apple.TextEdit' })]);`, context)).toThrow("typing stopped after 1 of 3 characters");
+    expect(posts).toHaveLength(2);
+  });
+});

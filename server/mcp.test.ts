@@ -129,6 +129,42 @@ describe("the computer MCP endpoint", () => {
     return pending()[count - 1];
   }
 
+  it("runs modifier shortcuts in Bypass without an approval", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    expect(await call(client, "key", { keys: "cmd+s" })).toMatchObject({ isError: false });
+    expect(rows).toEqual([]);
+    expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
+  });
+
+  it("still blocks directly targeted apps in Bypass", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    mac.screen.under = owner(PASEO);
+    expect(await call(client, "click")).toMatchObject({ isError: true });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+    expect(rows).toEqual([]);
+  });
+
+  it("still respects Stop in Bypass", async () => {
+    const client = await agent("agent-x", "bypass");
+    await computer.stopAll();
+    expect(await call(client, "key", { keys: "cmd+s" })).toMatchObject({ isError: true });
+    expect(mac.calls.filter((entry) => entry.method === "key")).toEqual([]);
+  });
+
+  it("refuses a Bypass shortcut downgraded to Automatic during its pre-read", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    mac.engine.uiSnapshot = async () => {
+      await computer.setMode("agent-x", "auto");
+      return { elements: [], cut: false };
+    };
+    expect(await call(client, "key", { keys: "cmd+s" })).toMatchObject({ isError: true });
+    expect(mac.calls.filter((entry) => entry.method === "key")).toEqual([]);
+    expect(mac.calls.filter((entry) => entry.method === "interrupt")).toHaveLength(1);
+  });
+
   it("refuses connections without a valid token", async () => {
     await expect(connect("Bearer nope.nope")).rejects.toThrow(/401|not valid/);
     await expect(connect(`Bearer ${new TokenAuthority(randomBytes(32)).mint({ seat: "s" })}`)).rejects.toThrow(/401|not valid/);
@@ -242,7 +278,7 @@ describe("the computer MCP endpoint", () => {
       mac.screen.trusted = false;
       mac.screen.screenRecording = "missing";
       const text = (await call(client, "status")).text;
-      expect(text).toContain("Mode: ask (the user approves each input action)");
+      expect(text).toContain("Mode: ask (Screen reads are allowed. Input actions need your approval.)");
       expect(text).toContain("Stopped by the user; they can resume it from the Computer panel");
       expect(text).toContain("Screen: held by agent title of agent-y");
       expect(text).toContain("Accessibility: missing; the user grants it to Paseo in System Settings > Privacy & Security > Accessibility, or from the Computer panel");
@@ -1032,7 +1068,7 @@ describe("the computer MCP endpoint", () => {
       const result = await call(client, "click", { x: 400, y: 220 });
       expect(result).toMatchObject({ isError: false });
       expect(result.text).toBe(
-        "Done: click left at (400, 220) on TextEdit\nNo change detected in TextEdit's controls. The action may have done nothing, or changed something the accessibility tree does not show; take a screenshot to check.",
+        "Done: click left at (400, 220) on TextEdit\nInput was sent; the intended effect is not verified. Check the observed state below before continuing.\nNo change detected in TextEdit's controls. The action may have done nothing, or changed something the accessibility tree does not show; take a screenshot to check.",
       );
       expect(snapshotPids()).toEqual([42, 42]);
     });
@@ -1059,7 +1095,7 @@ describe("the computer MCP endpoint", () => {
         mac.screen.elements = [SAVE];
       };
       expect((await call(client, "open_app", { name: "Notes" })).text).toBe(
-        "Done: open Notes (com.apple.Notes)\nFront app is now Notes (1 controls); element numbers now refer to its front window.",
+        "Done: open Notes (com.apple.Notes)\nInput was sent; the intended effect is not verified. Check the observed state below before continuing.\nFront app is now Notes (1 controls); element numbers now refer to its front window.",
       );
     });
 
@@ -1084,7 +1120,7 @@ describe("the computer MCP endpoint", () => {
         mac.screen.front = ONE_PASSWORD;
       };
       const result = await call(client, "click", { x: 400, y: 220 });
-      expect(result).toMatchObject({ isError: false, text: "Done: click left at (400, 220) on TextEdit\nNo state: 1Password (com.1password.1password) is blocked from view" });
+      expect(result).toMatchObject({ isError: false, text: "Done: click left at (400, 220) on TextEdit\nInput was sent; the intended effect is not verified. Check the observed state below before continuing.\nNo state: 1Password (com.1password.1password) is blocked from view" });
       mac.engine.click = click;
       mac.screen.front = TEXTEDIT;
       expect((await call(client, "click", { element: 1 })).text).toBe("No element numbers yet: call ui_snapshot first");

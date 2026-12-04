@@ -7,6 +7,19 @@ import { tempDir } from "./test-temp-dir";
 
 const defaults = settingsSchema.parse({});
 
+describe("Bypass mode persistence and rollback", () => {
+  it("persists explicit Bypass and recovers to Ask without the client UI", async () => {
+    const path = join(tempDir("computerise-bypass-"), "control.json");
+    const control = await ControlStore.open(path);
+    await control.setMode("agent-x", "bypass");
+    expect((await ControlStore.open(path)).mode("agent-x")).toBe("bypass");
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    saved.modes["agent-x"] = "ask";
+    await writeFile(path, JSON.stringify(saved));
+    expect((await ControlStore.open(path)).mode("agent-x")).toBe("ask");
+  });
+});
+
 // An app identity as the engine reports it; within lists the apps whose bundles contain it.
 const app = (bundleId: string | null, within: string[] = []) => ({ bundleId, within });
 

@@ -3,6 +3,7 @@ import { SettingsAction, SettingsCard, SettingsInput, SettingsSection, SettingsS
 import { useState } from "react";
 import { Text } from "react-native";
 import { computerSettings, type Settings } from "../shared/contracts";
+import { MODE_DESCRIPTIONS, MODE_LABELS } from "../shared/modes";
 import { parseBundleIds, parseTimeout } from "./settings-draft";
 
 export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
@@ -43,6 +44,8 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
     <>
       <SettingsSection title="Approvals">
         <SettingsCard>
+          <Text style={{ color: theme.colors.foreground, padding: 12 }}>Set permissions per agent in the Computer panel, or for the workspace from its Computer header button.</Text>
+          <Text style={{ color: theme.colors.statusWarning, padding: 12 }}>{MODE_LABELS.bypass}: {MODE_DESCRIPTIONS.bypass}</Text>
           <SettingsInput label="Wait for an answer (seconds)" hint="From 5 to 1800 (30 minutes). Default 60. An unanswered action does nothing. Codex chats, and chats created before v0.7.0, stop waiting after 55." initialValue={String(settings.values.approvalTimeoutSeconds)} disabled={settings.saving} onChangeText={setTimeoutDraft} />
         </SettingsCard>
       </SettingsSection>
@@ -52,9 +55,10 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
             label="Show agents only the front app"
             hint="Screenshots and zooms show only the windows of the app in front; the rest of the screen is black. Off shows the whole main display."
             value={settings.values.screenshotScope === "front-app"}
-            disabled={settings.saving}
+            disabled={settings.saving || hasDraft}
             onValueChange={(on) => save({ ...settings.values, screenshotScope: on ? "front-app" : "display" })}
           />
+          {hasDraft && <Text style={{ color: theme.colors.foregroundMuted, padding: 12 }}>Save your edits below before changing screenshot privacy.</Text>}
         </SettingsCard>
       </SettingsSection>
       <SettingsSection title="Blocked apps" info="Paseo, terminals, code-running apps, System Settings, and password managers are always blocked. Password managers are hidden from screenshots as well as input. An app inside a blocked app's bundle, such as its menu-bar helper, is blocked the same way, including for the apps listed here.">
@@ -66,7 +70,7 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
       <SettingsSection title="Advanced">
         <SettingsCard>
           <SettingsInput label="Computer tools port" hint="Default 6797. Applies after plugin reload; existing agents keep their old address." initialValue={String(settings.values.mcpPort)} disabled={settings.saving} onChangeText={setPort} />
-          <SettingsAction label="" actionLabel="Save settings" disabled={settings.saving || !hasDraft} error={inputError ?? settings.saveError} onPress={saveDrafts} />
+          <SettingsAction label={hasDraft ? "Unsaved changes" : "Settings saved"} actionLabel={settings.saving ? "Saving settings" : "Save settings"} disabled={settings.saving || !hasDraft} error={inputError ?? settings.saveError} onPress={saveDrafts} />
         </SettingsCard>
       </SettingsSection>
     </>
