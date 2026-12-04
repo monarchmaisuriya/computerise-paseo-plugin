@@ -357,8 +357,15 @@ function run(argv) {
 }`;
 
 const background = `${BACKGROUND_NATIVE}\n${ENCLOSING_APPS}\n${BACKGROUND_PROGRAM}\nfunction run(argv) { return JSON.stringify(runBackground(backgroundNative, JSON.parse(argv[0]))); }`;
+const humanActivity = String.raw`
+ObjC.import('AppKit'); ObjC.import('CoreGraphics');
+function run() {
+  var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+  var idle = Math.min($.CGEventSourceSecondsSinceLastEventType(1, 10), $.CGEventSourceSecondsSinceLastEventType(1, 1), $.CGEventSourceSecondsSinceLastEventType(1, 22));
+  return JSON.stringify({ pid: app.isNil() ? null : app.processIdentifier, idleSeconds: idle });
+}`;
 
-export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background } as const;
+export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity } as const;
 export type ScriptName = keyof typeof SCRIPTS;
 
 // One long-lived osascript that runs the fixed programs above on request, so each call costs about

@@ -6,7 +6,7 @@ Version 0.9.0 adds explicit Bypass approvals, clearer permission and readiness c
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.10.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.11.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -104,3 +104,38 @@ The window is bound to its process launch identity, window ID, bounds, and a fre
 Ask still requests approval for background input. Bypass skips approval only; direct target blocks, Stop, identity, rate limits and the one-agent lease still apply. Reads never inspect the unrelated foreground app. Each accepted action returns the selected window's state, not a foreground snapshot. An accepted accessibility action is not proof that the intended task succeeded. An app can activate itself as a consequence of an action; the tool reports a focus/pointer change instead of hiding it or automatically retrying.
 
 Run `npm run test:background-live` on macOS with existing Accessibility permission to build a disposable native fixture and verify background read, replacement, insertion, and checkbox press while measuring foreground and pointer. The fixture requires local Xcode Command Line Tools for tests only; the shipped plugin adds no compiler or native-helper dependency.
+
+## Dependable window workflows
+
+The Computer panel now includes a window inspector, exact-window preview, app/window grants, per-agent pause, control queue status, and a validated recipe editor. Stop stays above these controls. Previews are historical, bounded to 10 MB, and are cleared by local privacy controls. No continuous screen recording is added.
+
+### Find, wait, act, verify
+
+- `find_control` resolves exactly one control by role, label, accessibility identifier, value, or enabled state. Ambiguous or incomplete trees refuse rather than choosing the first match.
+- `wait_window` and `verify_window` poll read-only conditions (exists, absent, enabled, disabled, or value) with a bounded timeout up to 30 seconds. Neither retries input.
+- `act_window` accepts an optional `expected` condition. It sends the action once, then reports verified, timed out, or unknown. An accepted action is not proof of the intended task unless the requested condition is observed.
+- `read_window` accepts `offset`, `limit`, and `include_menus`. Traversal is capped at 2000 controls, with 200 shown by default. App-wide menus are unavailable under an exact-window grant.
+- `read_text_range` reads up to 2000 UTF-16 units from an observed field. Full-value SHA-256 comparison protects unseen suffixes; values above 1000000 units cannot be fingerprinted for editing.
+- Typed richer actions include show_menu, confirm, select, expand, collapse, increment, decrement, select_text and replace_range when the app supports them. Range is `[start, length]` in UTF-16 units; replacement requires explicit text (empty text deletes). No arbitrary accessibility action, global key or clipboard fallback exists.
+
+### Capabilities and permissions
+
+Select a window in the Computer panel and inspect the capabilities actually advertised by its controls. Inspection is not a guarantee that every control supports every operation. Capture selected window returns only that window; a changed identity or privacy rule refuses the image.
+
+For an agent ID, grant only the selected app, grant only that exact process/window, deny all windows, or remove restrictions. Restricted agents cannot use legacy foreground screenshot/coordinate tools, because those cannot honor exact-window boundaries. Bypass skips approval, never scope or app blocks. A closed/restarted scoped window requires a fresh human grant. Host-user inspection is a human management surface, not execute-as-agent access.
+
+Restrictions and recipes are stored in private `workflows.json` under Computerise plugin data. Missing file is initial unrestricted behavior. Malformed or unreadable permissions deny all desktop access; restore a valid backup before reloading. Concurrent permission writes remain denied until the latest requested update succeeds. Before downgrading to a version without scopes, intentionally remove restrictions with the current version or leave Computerise disabled; an old version cannot enforce them.
+
+### Human priority and fair control
+
+Manual pause blocks an agent even in Bypass. The background path also refuses input when hardware key/click/scroll idle clocks show activity within the last 3 seconds while the target app is foreground. It records no key contents. Same-app other-window activity conservatively pauses too; clicks in background windows cannot always be attributed and may not pause. Unknown activity state refuses input. Existing Stop remains the emergency control.
+
+`control_queue` supports acquire, yield, cancel and status. Up to 50 agents wait FIFO, with bounded waits and one owner. Acquiring control never approves an action. Yield, lifecycle end and cancellation invalidate the old operation; uncertain input is never automatically resumed.
+
+### Task history and recipes
+
+Recent actions now retain up to 100 metadata entries, including target/window and accepted/verified outcome. Typed contents and preview images are not added to that history. Existing audit rotation remains in force.
+
+Recipes are saved and reviewed in the panel as validated JSON: up to 50 recipes, 20 steps, and 20 string parameters. Steps are act, wait, or verify with semantic selectors. `list_recipes` discovers definitions; `preview_recipe` substitutes validated parameters without desktop actions; `run_recipe` executes an immutable copy as the authenticated agent. Each action uses normal scope, mode, approval, limits and stale-target checks. The first error stops the recipe and reports completed steps; there is no automatic retry, rollback or restart resumption. Range actions remain interactive rather than recipe steps. Optional action-step conditions verify expected results before continuing.
+
+These features do not make inaccessible canvas controls, arbitrary key chords, drag/hover or other Spaces safely automatable in the background. Unsupported behavior still refuses.

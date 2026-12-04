@@ -6,7 +6,7 @@ const window = { id: 7, pid: 42, instance: "launch-1", bundleId: "com.apple.Text
 const field = { role: "AXTextArea", label: "Document", value: "before", selection: "0:0", frame: [100, 100, 500, 400], secure: false, writable: true, actions: ["AXPress"] };
 function boundary() {
   const effects: unknown[] = [];
-  const native = { windows: () => [window], roots: () => ["root"], describe: () => field, children: () => [], set: (...args: unknown[]) => { effects.push(args); return 0; }, perform: (...args: unknown[]) => { effects.push(args); return 0; }, status: () => ({ pid: 99, x: 20, y: 30 }) };
+  const native = { windows: () => [window], roots: () => ["root"], describe: () => field, children: (): string[] => [], set: (...args: unknown[]) => { effects.push(args); return 0; }, perform: (...args: unknown[]) => { effects.push(args); return 0; }, status: () => ({ pid: 99, x: 20, y: 30 }) };
   const input = { kind: "act", pid: 42, windowId: 7, window, identity: window, element: 1, expected: field, action: "set_value", text: "after" };
   const run = () => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input });
   return { native, input, effects, run };
@@ -115,5 +115,30 @@ describe("background accessibility boundary", () => {
     b.input.action = "insert_text";
     expect(b.run).toThrow("immediately before input");
     expect(b.effects).toEqual([]);
+  });
+  it("refuses a disabled control without mutation", () => {
+    const b = boundary();
+    const disabled = { ...field, enabled: false };
+    b.native.describe = () => disabled;
+    b.input.expected = disabled;
+    expect(b.run).toThrow("disabled");
+    expect(b.effects).toEqual([]);
+  });
+  it("keeps paging bounded and marks incomplete child traversal", () => {
+    const b = boundary();
+    b.input.kind = "read";
+    b.native.children = () => ["child"];
+    const result = b.run();
+    expect(result.elements).toHaveLength(200);
+    expect(result.cut).toBe(true);
+  });
+  it("supports a typed menu action only when advertised", () => {
+    const b = boundary();
+    const menu = { ...field, actions: ["AXShowMenu"] };
+    b.native.describe = () => menu;
+    b.input.expected = menu;
+    b.input.action = "show_menu";
+    expect(b.run()).toMatchObject({ accepted: true });
+    expect(b.effects).toEqual([["root", "AXShowMenu"]]);
   });
 });

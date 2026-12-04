@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Activity, ScreenshotInfo } from "../shared/contracts";
 
-const RECENT_LIMIT = 25;
+const RECENT_LIMIT = 100;
 
 export class PanelState {
   private last: { info: ScreenshotInfo; jpeg: Buffer } | null = null;
@@ -12,6 +12,7 @@ export class PanelState {
   screenshot(agentId: string, jpeg: Buffer, width: number, height: number): void {
     this.last = { info: { id: randomUUID(), agentId, width, height, time: this.now() }, jpeg };
   }
+  clearImage(): void { this.last = null; }
 
   activity(entry: Omit<Activity, "time">): void {
     this.recent = [{ time: this.now(), ...entry }, ...this.recent].slice(0, RECENT_LIMIT);

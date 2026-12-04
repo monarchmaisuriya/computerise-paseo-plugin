@@ -42,3 +42,13 @@ Three additional tools let agents work in supported native windows while another
 Background actions keep the same Ask, Automatic, Bypass, Stop, app blocks, and single-agent lease. Reads return only the selected allowed window, not unrelated foreground text. Process restart, moved/closed window, changed control or selection, or an observation older than 120 seconds requires another read. Secure controls are unavailable; text editing also refuses truncated values. Matching ambiguity refuses, though identical controls with identical public attributes cannot be distinguished. An app can bring itself forward as a side effect; the tool reports the change rather than restoring focus or retrying silently.
 
 This is accessibility-based background control, not universal event emulation. Canvas clicks, hover, drag, arbitrary key shortcuts, minimized windows, other Spaces, and apps without suitable accessibility controls are not supported by the background path. No additional compiler, helper binary, download, or network service is needed by the plugin.
+
+## Reliable workflows and supervision
+
+The Computer panel adds native-window capability inspection and selected-window previews, per-agent app or exact-window grants, pause controls, FIFO queue status, and a validated recipe editor. The expanded tools find controls by semantic properties, wait for conditions, and verify expected outcomes without repeating input. Typed menu/widget actions, bounded control-tree pagination and long-field text ranges expand supported accessibility workflows.
+
+Scope applies to discovery, reads, previews, input and recipes. Restricted agents cannot use legacy foreground tools. Bypass never removes restrictions. Human-managed scopes and recipes are stored privately in workflows.json. Unreadable permissions deny access; intentional scope removal or disabling is required before downgrading to a release that cannot enforce them.
+
+Background input conservatively pauses after recent hardware input while the target app is foreground; same-app other-window activity pauses too. No typed content is recorded. Background-window clicks may not be attributable. Manual pause and Stop remain available.
+
+Recipes are inert until an authenticated agent runs them. Preview executes no desktop action. Every step retains normal permissions and approvals; uncertain or failed steps stop without automatic retry. Metadata history is bounded and omits typed text and images. Window previews require Screen Recording and never fall back to full-display capture. No new runtime download, native helper or external service is added.

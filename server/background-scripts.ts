@@ -11,26 +11,44 @@ function runBackground(native, input) {
     return frame && Math.abs(frame[0] - window.x) < 1 && Math.abs(frame[1] - window.y) < 1 && Math.abs(frame[2] - window.width) < 1 && Math.abs(frame[3] - window.height) < 1;
   });
   if (roots.length !== 1) throw new Error('The accessibility window cannot be matched uniquely; nothing was done');
-  var queue = [roots[0]], refs = [], elements = [], deadline = Date.now() + 5000;
-  while (queue.length && elements.length < 200) {
+  var includeMenus = Boolean(input.includeMenus || (input.state && input.state.includeMenus));
+  var offset = input.offset || 0, limit = input.limit || 200;
+  var queue = [roots[0]], refs = [], elements = [], deadline = Date.now() + 5000, visited = 0, limited = false;
+  if (includeMenus) queue = queue.concat(native.menus(input.pid));
+  while (queue.length && visited < 2000 && elements.length < limit) {
     if (Date.now() >= deadline) throw new Error('The selected window took too long to read; nothing was done');
     var ref = queue.shift(), element = native.describe(ref);
-    refs.push(ref);
-    elements.push(element);
-    if (!element.secure) queue = queue.concat(native.children(ref));
+    if (visited >= offset) { refs.push(ref); elements.push(element); }
+    visited++;
+    if (!element.secure) {
+      var remaining = Math.max(0, 2000 - visited - queue.length), children = native.children(ref, remaining);
+      if (children.length >= remaining) limited = true;
+      queue = queue.concat(children);
+    }
   }
-  if (input.kind === 'read') return { window: window, elements: elements, cut: queue.length > 0 };
+  if (input.kind === 'read') return { window: window, elements: elements, cut: queue.length > 0 || limited, offset: offset, includeMenus: includeMenus };
   var expected = input.expected, index = input.element - 1, current = elements[index];
   if (!current || JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The selected control changed; read_window again');
   if (current.secure) throw new Error('Secure controls cannot be read or edited');
+  if (input.kind === 'text') return native.textRange(refs[index], input.range, current.fingerprint);
+  if (current.enabled === false) throw new Error('The selected control is disabled');
   if (JSON.stringify(window) !== JSON.stringify(input.window)) throw new Error('The selected window changed; read_window again');
   var live = native.windows().filter(function (w) { return w.pid === window.pid && w.id === window.id; })[0];
   if (!live || JSON.stringify(live) !== JSON.stringify(window)) throw new Error('The selected window changed before input; nothing was done');
   var before = native.status(), target = refs[index], result;
   if (JSON.stringify(native.describe(target)) !== JSON.stringify(expected)) throw new Error('The selected control changed immediately before input; nothing was done');
-  var actions = { press: 'AXPress', scroll_up: 'AXScrollUp', scroll_down: 'AXScrollDown', scroll_left: 'AXScrollLeft', scroll_right: 'AXScrollRight' };
+  if (native.userActive && native.userActive(input.pid)) throw new Error('The user is active in this app; read_window again after they finish');
+  var actions = { press: 'AXPress', scroll_up: 'AXScrollUp', scroll_down: 'AXScrollDown', scroll_left: 'AXScrollLeft', scroll_right: 'AXScrollRight', show_menu: 'AXShowMenu', confirm: 'AXConfirm', increment: 'AXIncrement', decrement: 'AXDecrement' };
+  if (input.action === 'expand' || input.action === 'collapse' || input.action === 'select') {
+    result = native.set(target, input.action === 'select' ? 'AXSelected' : 'AXExpanded', input.action !== 'collapse');
+  } else if (input.action === 'select_text' || input.action === 'replace_range') {
+    if (!input.range || input.range[0] < 0 || input.range[1] < 0) throw new Error('A nonnegative text range is required');
+    if (input.action === 'replace_range' && typeof input.text !== 'string') throw new Error('Range replacement requires explicit text');
+    if (current.truncated && !current.fingerprint) throw new Error('The full value cannot be compared safely');
+    result = native.range(target, input.range, input.action === 'replace_range' ? input.text : null);
+  } else
   if (input.action === 'set_value' || input.action === 'insert_text') {
-    if (current.truncated) throw new Error('The control value is too long to compare safely; no text was changed');
+    if (current.truncated && !current.fingerprint) throw new Error('The control value is too long to compare safely; no text was changed');
     if (input.action === 'insert_text' && !current.selection) throw new Error('The text selection is unavailable; no text was changed');
     if (!current.writable) throw new Error('This control does not support background text editing; no foreground fallback was used');
     var attribute = input.action === 'set_value' ? 'AXValue' : 'AXSelectedText';
@@ -53,6 +71,14 @@ export const BACKGROUND_NATIVE = String.raw`
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ObjC.import('ApplicationServices');
+ObjC.bindFunction('CC_SHA256', ['void *', ['void *', 'unsigned int', 'void *']]);
+function valueFingerprint(value) {
+  if (typeof value !== 'string') return null;
+  if (value.length > 1000000) return null;
+  var data = $(value).dataUsingEncoding($.NSUTF8StringEncoding), digest = $.NSMutableData.dataWithLength(32);
+  $.CC_SHA256(data.bytes, data.length, digest.mutableBytes);
+  return ObjC.unwrap(digest.base64EncodedStringWithOptions(0));
+}
 function axAttribute(element, name) {
   var ref = Ref();
   if ($.AXUIElementCopyAttributeValue(element, $(name), ref) !== 0) return null;
@@ -64,9 +90,9 @@ function axText(element, name) {
   var text = ObjC.unwrap(value);
   return typeof text === 'string' ? text.slice(0, 2000) : typeof text === 'number' || typeof text === 'boolean' ? String(text) : null;
 }
-function axChildren(element, name) {
+function axChildren(element, name, maximum) {
   var children = axAttribute(element, name), result = [];
-  if (children !== null) for (var i = 0; i < children.count; i++) result.push(children.objectAtIndex(i));
+  if (children !== null) for (var i = 0; i < Math.min(children.count, maximum === undefined ? 2000 : maximum); i++) result.push(children.objectAtIndex(i));
   return result;
 }
 function axFrame(element) {
@@ -99,6 +125,7 @@ var backgroundNative = {
     $.AXUIElementSetMessagingTimeout(app, 1.0);
     return axChildren(app, 'AXWindows');
   },
+  menus: function (pid) { var menu = axAttribute($.AXUIElementCreateApplication(pid), 'AXMenuBar'); return menu === null ? [] : [menu]; },
   describe: function (element) {
     var secure = axText(element, 'AXSubrole') === 'AXSecureTextField';
     var actions = Ref(), names = [];
@@ -107,16 +134,45 @@ var backgroundNative = {
     var range = selection === null ? null : /location:(\d+) length:(\d+)/.exec(ObjC.unwrap(selection.description));
     var rawValue = secure ? null : axAttribute(element, 'AXValue');
     var value = rawValue === null ? null : ObjC.unwrap(rawValue);
-    return { role: axText(element, 'AXRole'), label: secure ? null : axText(element, 'AXTitle') || axText(element, 'AXDescription'), value: secure ? null : axText(element, 'AXValue'), truncated: typeof value === 'string' && value.length > 2000, selection: range === null ? null : range[1] + ':' + range[2], frame: axFrame(element), secure: secure, writable: !secure && writable(element, 'AXValue'), actions: names };
+    var enabled = axAttribute(element, 'AXEnabled'), expanded = axAttribute(element, 'AXExpanded');
+    return { role: axText(element, 'AXRole'), label: secure ? null : axText(element, 'AXTitle') || axText(element, 'AXDescription'), identifier: secure ? null : axText(element, 'AXIdentifier'), enabled: enabled === null ? null : Boolean(ObjC.unwrap(enabled)), expanded: expanded === null ? null : Boolean(ObjC.unwrap(expanded)), value: secure ? null : axText(element, 'AXValue'), fingerprint: secure ? null : valueFingerprint(value), truncated: typeof value === 'string' && value.length > 2000, selection: range === null ? null : range[1] + ':' + range[2], frame: axFrame(element), secure: secure, writable: !secure && writable(element, 'AXValue'), actions: names };
   },
-  children: function (element) { return axChildren(element, 'AXChildren'); },
+  children: function (element, maximum) { return axChildren(element, 'AXChildren', maximum); },
+  textRange: function (element, range, expectedFingerprint) {
+    var value = axAttribute(element, 'AXValue');
+    var text = value === null ? null : ObjC.unwrap(value);
+    if (typeof text !== 'string' || !range || range[0] < 0 || range[1] < 1 || range[1] > 2000 || range[0] + range[1] > text.length) throw new Error('Expected an available text range of 1 to 2000 units within the field');
+    var fingerprint = valueFingerprint(text);
+    if (!fingerprint || fingerprint !== expectedFingerprint) throw new Error('The full text changed or cannot be compared; read_window again');
+    return { text: text.slice(range[0], range[0] + range[1]), fingerprint: fingerprint };
+  },
   set: function (element, attribute, value) {
     if (!writable(element, attribute)) throw new Error('The selected text attribute is not writable; no foreground fallback was used');
     return $.AXUIElementSetAttributeValue(element, $(attribute), $(value));
   },
   perform: function (element, action) { return $.AXUIElementPerformAction(element, $(action)); },
+  range: function (element, range, text) {
+    var value = axAttribute(element, 'AXValue');
+    if (value === null || range[0] + range[1] > String(ObjC.unwrap(value)).length) throw new Error('The text range is outside the current value');
+    if (text !== null) {
+      var full = String(ObjC.unwrap(value));
+      if (full.length > 1000000) throw new Error('The field exceeds the 1000000-unit editing bound');
+      return backgroundNative.set(element, 'AXValue', full.slice(0, range[0]) + text + full.slice(range[0] + range[1]));
+    }
+    var storage = $.NSMutableData.dataWithLength(16);
+    $.NSValue.valueWithRange({ location: range[0], length: range[1] }).getValueSize(storage.mutableBytes, 16);
+    var selected = $.AXValueCreate(4, storage.bytes);
+    var result = $.AXUIElementSetAttributeValue(element, $('AXSelectedTextRange'), selected);
+    return result;
+  },
   status: function () {
     var front = $.NSWorkspace.sharedWorkspace.frontmostApplication, cursor = $.CGEventGetLocation($.CGEventCreate(null));
     return { pid: front.isNil() ? null : front.processIdentifier, x: cursor.x, y: cursor.y };
+  },
+  userActive: function (pid) {
+    var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (app.isNil()) throw new Error('Human activity cannot be attributed; no input was sent');
+    if (app.processIdentifier !== pid) return false;
+    return Math.min($.CGEventSourceSecondsSinceLastEventType(1, 10), $.CGEventSourceSecondsSinceLastEventType(1, 1), $.CGEventSourceSecondsSinceLastEventType(1, 22)) < 3;
   }
 };`;

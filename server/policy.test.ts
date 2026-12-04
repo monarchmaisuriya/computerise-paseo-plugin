@@ -103,6 +103,18 @@ describe("the settings document", () => {
 });
 
 describe("the lease", () => {
+  it("grants queued agents FIFO and removes canceled waiters", () => {
+    const lease = new Lease(120_000, () => 0);
+    lease.take("owner");
+    expect(lease.enqueue("first")).toBe(1);
+    expect(lease.enqueue("second")).toBe(2);
+    lease.release("owner");
+    expect(() => lease.take("second")).toThrow(LeaseHeldError);
+    lease.cancelWait("first");
+    lease.take("second");
+    expect(lease.holderId()).toBe("second");
+    expect(lease.queue()).toEqual([]);
+  });
   it("lets one agent hold the screen and refuses another, naming the holder", () => {
     const lease = new Lease(120_000, () => 0);
     lease.take("agent-x");
