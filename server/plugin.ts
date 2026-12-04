@@ -16,6 +16,9 @@ import { PanelState } from "./panel-state";
 import { ScriptHost } from "./script-host";
 import { Seats } from "./seats";
 import { loadTokenSecret, TokenAuthority } from "./tokens";
+import { WorkflowStore } from "./access";
+import { inspectWindowRpc, listWindowsRpc, workflowManageRpc } from "../shared/workflows";
+import { blockLevel } from "./policy";
 
 export const SEAT_ENV = "COMPUTERISE_SEAT";
 export const PROMPT_SECTION_START = "<computerise>";
@@ -51,6 +54,7 @@ const PROMPT_SECTION = [
   "- To act on a control listed by ui_snapshot, pass element: <its number> to click, move, or scroll instead of x and y. If the control changed, the action is refused; take a new ui_snapshot.",
   "- For web pages in Paseo's browser, prefer the browser_* tools.",
   "- For native apps while the user keeps working, prefer list_windows -> read_window -> act_window. These tools target the exact observed window without activation, global keys, cursor movement, or clipboard changes. Use press/set_value/insert_text/scroll only when the listed control supports it. Never fall back to foreground tools without the user's permission. An accepted accessibility action is not proof of the intended effect; read its returned state.",
+  "- Use find_control for an exact semantic match; ambiguity refuses. Use wait_window/verify_window or act_window expected for bounded read-only outcome checks, not repeated input. read_window can page larger trees and include app menus when scope permits; read_text_range inspects bounded text ranges. Typed widget/range actions work only when advertised. control_queue can acquire/yield FIFO ownership. Human-managed recipes are listed with list_recipes, reviewed with preview_recipe and executed with run_recipe under your own normal permissions. Stop on partial/unknown recipe outcomes. App/window restrictions and manual/human-activity pause always apply, including Bypass.",
   PROMPT_SECTION_END,
 ].join("\n");
 
@@ -65,6 +69,7 @@ function withSection(prompt: string | undefined): string {
 }
 
 interface Runtime {
+  workflows: WorkflowStore;
   computer: ComputerMcp;
   engine: Engine;
   tokens: TokenAuthority;
@@ -154,6 +159,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
       async () => (await currentSettings()).approvalTimeoutSeconds * 1_000,
     );
     const panel = new PanelState();
+    const workflows = await WorkflowStore.open(join(root, "workflows.json"));
     const scopes = new ApprovalScopes();
     const elements = new ElementTables();
     const host = options.makeEngine ? null : new ScriptHost(SCRIPTS);
@@ -175,8 +181,9 @@ export function contributeComputer(server: PluginServerContext, options: Compute
       panel,
       settings: toolSettings,
       agentTitle,
+      workflows,
     });
-    const base = { computer, engine, tokens, seats, control, lease, calls, rates, approvals, scopes, elements, panel, host };
+    const base = { computer, engine, tokens, seats, control, lease, calls, rates, approvals, scopes, elements, panel, host, workflows };
     const { mcpPort } = await currentSettings();
     try {
       const http = await computer.listen(mcpPort);
@@ -279,7 +286,8 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     remember(api);
     if (!runtime) return;
     const { lease, scopes, approvals, computer } = await runtime;
-    computer.clearBackground(agent.id);
+    computer.revoke(agent.id);
+    lease.cancelWait(agent.id);
     approvals.cancelFor(agent.id);
     lease.release(agent.id);
     scopes.clear(agent.id);
@@ -295,7 +303,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     remember(api);
     if (!runtime) return;
     const { lease, calls, rates, seats, control, scopes, elements, approvals, computer } = await runtime;
-    computer.clearBackground(agent.id);
+    computer.revoke(agent.id);
     approvals.cancelFor(agent.id);
     lease.release(agent.id);
     scopes.clear(agent.id);
@@ -310,7 +318,41 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     remember(api);
     const { computer } = await requireRuntime();
     await computer.setMode(agentId, mode);
+    (await requireRuntime()).panel.clearImage();
     return { mode };
+  });
+
+  server.handle(workflowManageRpc, async (input, { paseo: api }) => {
+    remember(api);
+    const { workflows, computer, lease, panel } = await requireRuntime();
+    if (input.kind === "scope" || input.kind === "pause") {
+      computer.revoke(input.agentId);
+      if (lease.holderId() === input.agentId) (await requireRuntime()).engine.interrupt();
+      lease.release(input.agentId);
+      panel.clearImage();
+      if (input.kind === "scope") await workflows.setScope(input.agentId, input.scope);
+      else await workflows.setPaused(input.agentId, input.paused);
+    } else if (input.kind === "recipe-save") await workflows.saveRecipe(input.recipe);
+    else if (input.kind === "recipe-delete") await workflows.deleteRecipe(input.id);
+    return { ...workflows.snapshot(), holder: lease.holderId(), queue: lease.queue() };
+  });
+  server.handle(listWindowsRpc, async (_input, { paseo: api }) => {
+    remember(api);
+    const { engine } = await requireRuntime();
+    const current = await toolSettings();
+    return (await engine.backgroundWindows()).filter((window) => blockLevel(window, current) !== "no-view").map(({ pid, id, name, title, bundleId, instance }) => ({ pid, id, name, title, bundleId, instance }));
+  });
+  server.handle(inspectWindowRpc, async (input, { paseo: api }) => {
+    remember(api);
+    const { engine } = await requireRuntime();
+    const window = (await engine.backgroundWindows()).find((window) => window.pid === input.pid && window.id === input.id);
+    if (!window || blockLevel(window, await toolSettings()) === "no-view") throw new Error("The selected window is unavailable or blocked from view");
+    const state = await engine.backgroundRead(window, { limit: 2000, includeMenus: true });
+    const capabilities = [...new Set(state.elements.flatMap((element) => element.secure ? [] : [...element.actions, ...(element.writable ? ["text editing"] : [])]))].filter((action) => action !== "AXRaise");
+    const shot = input.preview ? await engine.backgroundCapture(window) : null;
+    if (blockLevel(window, await toolSettings()) === "no-view") throw new Error("The selected app became blocked during inspection");
+    if (shot && shot.jpeg.length > 10 * 1024 * 1024) throw new Error("The preview exceeds 10 MB");
+    return { name: window.name, title: window.title, controls: state.elements.length, capabilities, ...(shot ? { jpegBase64: shot.jpeg.toString("base64"), width: shot.width, height: shot.height } : {}) };
   });
 
   server.handle(statusRpc, async (_input, { paseo: api }) => {

@@ -129,7 +129,7 @@ export const panelStatusRpc = defineRpc({
     holder: z.string().nullable(),
     pending: z.array(approvalRowSchema.extend({ agentId: z.string() })),
     screenshot: screenshotInfoSchema.nullable(),
-    recent: z.array(activitySchema).max(25),
+    recent: z.array(activitySchema).max(100),
   }),
 });
 

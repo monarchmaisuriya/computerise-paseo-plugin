@@ -19,8 +19,18 @@ import { fakeEngine, NOTES, ONE_PASSWORD, owner, PASEO, PASSWORDS_HELPER, TEXTED
 import { tempDir } from "./test-temp-dir";
 import { TokenAuthority } from "./tokens";
 import { PLUGIN_VERSION } from "./version";
+import { WorkflowStore } from "./access";
 
 const TOOL_ARGS: Record<string, Record<string, unknown>> = {
+  control_queue: { operation: "status" },
+  read_text_range: { pid: 42, window_id: 7, element: 1, range: [0, 5] },
+  find_control: { pid: 42, window_id: 7, selector: { role: "AXTextArea" } },
+  list_recipes: {},
+  preview_recipe: { id: "test", parameters: {}, pid: 42, window_id: 7 },
+  preview_window: { pid: 42, window_id: 7 },
+  run_recipe: { id: "test", parameters: {}, pid: 42, window_id: 7 },
+  verify_window: { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "exists" } },
+  wait_window: { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "exists" } },
   list_windows: {},
   read_window: { pid: 42, window_id: 7 },
   act_window: { pid: 42, window_id: 7, element: 1, action: "press" },
@@ -42,7 +52,7 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
 // status reports plugin state, so it answers while computer use is off or stopped.
 const SCREEN_TOOLS = Object.keys(TOOL_ARGS).filter((tool) => tool !== "status");
 
-const READ_ONLY_TOOLS = ["cursor_position", "list_windows", "read_window", "screenshot", "status", "ui_snapshot", "wait", "zoom"];
+const READ_ONLY_TOOLS = ["control_queue", "cursor_position", "find_control", "list_recipes", "list_windows", "preview_recipe", "preview_window", "read_text_range", "read_window", "screenshot", "status", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"];
 
 describe("the computer MCP endpoint", () => {
   let mac: ReturnType<typeof fakeEngine>;
@@ -61,6 +71,7 @@ describe("the computer MCP endpoint", () => {
   let http: Server;
   let port: number;
   let clients: Client[];
+  let workflows: WorkflowStore;
 
   beforeEach(async () => {
     const root = tempDir("computerise-mcp-");
@@ -76,6 +87,7 @@ describe("the computer MCP endpoint", () => {
     panel = new PanelState();
     calls = new RateLimiter(120, 60_000);
     currentSettings = settingsSchema.parse({});
+    workflows = await WorkflowStore.open(join(root, "workflows.json"));
     computer = new ComputerMcp({
       engine: mac.engine,
       tokens,
@@ -93,6 +105,7 @@ describe("the computer MCP endpoint", () => {
       settings: async () => currentSettings,
       agentTitle: async (agentId) => `title of ${agentId}`,
       waitHeartbeatMs: 20,
+      workflows,
     });
     http = await computer.listen(0);
     port = (http.address() as AddressInfo).port;
@@ -141,6 +154,112 @@ describe("the computer MCP endpoint", () => {
   });
 
   describe("background windows", () => {
+    it("finds unique controls and verifies observed values", async () => {
+      const client = await agent("agent-x", "bypass");
+      expect(await call(client, "find_control")).toMatchObject({ isError: false, text: expect.stringContaining('"element":1') });
+      expect(await call(client, "verify_window", { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "value", value: "hello" }, timeout_ms: 100 })).toMatchObject({ isError: false, text: expect.stringContaining('"outcome":"verified"') });
+    });
+
+    it("verifies an action postcondition without repeating the mutation", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      const act = mac.engine.backgroundAct;
+      mac.engine.backgroundAct = async (...args) => { const result = await act(...args); mac.screen.elements[0].value = "updated"; return result; };
+      expect(await call(client, "act_window", { pid: 42, window_id: 7, element: 1, action: "set_value", text: "updated", expected: { selector: { role: "AXTextArea" }, state: "value", value: "updated" } })).toMatchObject({ isError: false, text: expect.stringContaining("Expected outcome verified") });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toHaveLength(1);
+    });
+
+    it("does not disclose a postcondition state revoked during final settings", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      const read = mac.engine.backgroundRead;
+      let reads = 0;
+      mac.engine.backgroundRead = async (...args) => {
+        const state = await read(...args);
+        reads++;
+        if (reads >= 2) {
+          state.elements[0].value = "protected-final-value";
+          Object.defineProperty(currentSettings, "extraNoView", { configurable: true, get() { computer.revoke("agent-x"); lease.release("agent-x"); return []; } });
+        }
+        return state;
+      };
+      const result = await call(client, "act_window", { pid: 42, window_id: 7, element: 1, action: "press", expected: { selector: { role: "AXTextArea" }, state: "value", value: "protected-final-value" } });
+      expect(result.text).not.toContain("Expected outcome verified");
+      expect(result.text).not.toContain("value=\"protected-final-value\"");
+      expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+    });
+
+    it("uses the configured short recipe wait timeout", async () => {
+      const client = await agent("agent-x", "bypass");
+      await workflows.saveRecipe({ id: "short-wait", title: "Short wait", parameters: [], steps: [{ kind: "wait", selector: { role: "AXTextArea" }, condition: { selector: { label: "Never appears" }, state: "exists" }, timeoutMs: 100 }] });
+      const start = Date.now();
+      expect(await call(client, "run_recipe", { id: "short-wait", parameters: {}, pid: 42, window_id: 7 })).toMatchObject({ text: expect.stringContaining('"outcome":"stopped"') });
+      expect(Date.now() - start).toBeLessThan(1000);
+    });
+
+    it("revokes an entire condition wait on lifecycle cleanup", async () => {
+      const client = await agent("agent-x", "bypass");
+      const read = mac.engine.backgroundRead;
+      mac.engine.backgroundRead = async (...args) => { const state = await read(...args); computer.revoke("agent-x"); lease.release("agent-x"); return state; };
+      expect(await call(client, "wait_window", { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "value", value: "later" }, timeout_ms: 500 })).toMatchObject({ isError: true });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("does not return a preview revoked while capture runs", async () => {
+      const client = await agent("agent-x", "bypass");
+      mac.engine.backgroundCapture = async () => { computer.revoke("agent-x"); lease.release("agent-x"); return { jpeg: Buffer.from("private"), width: 10, height: 10 }; };
+      const result = await call(client, "preview_window");
+      expect(result.isError).toBe(true);
+      expect(result.content.some((part) => part.type === "image")).toBe(false);
+    });
+
+    it("does not mutate after revocation during activity preparation", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      mac.engine.humanActivity = async () => { computer.revoke("agent-x"); return { pid: 99, idleSeconds: 10 }; };
+      expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("revoked") });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("requires explicit replacement text before range mutation", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      expect(await call(client, "act_window", { pid: 42, window_id: 7, element: 1, action: "replace_range", range: [0, 1] })).toMatchObject({ isError: true, text: expect.stringContaining("Text is required") });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("enforces app scope on legacy tools, discovery, preview and background input", async () => {
+      const client = await agent("agent-x", "bypass");
+      await workflows.setScope("agent-x", { apps: [] });
+      expect(await call(client, "screenshot")).toMatchObject({ isError: true, text: expect.stringContaining("restrictions") });
+      expect(await call(client, "list_windows")).toMatchObject({ isError: false, text: "No readable windows on screen" });
+      expect(await call(client, "read_window")).toMatchObject({ isError: true, text: expect.stringContaining("allowed scope") });
+      expect(await call(client, "preview_window")).toMatchObject({ isError: true });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("manual pause prevents actions even in Bypass", async () => {
+      const client = await agent("agent-x", "bypass");
+      await workflows.setPaused("agent-x", true);
+      expect(await call(client, "read_window")).toMatchObject({ isError: true, text: expect.stringContaining("paused") });
+    });
+
+    it("pauses background input when the human is active in the same app", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      mac.engine.humanActivity = async () => ({ pid: 42, idleSeconds: 0.1 });
+      expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("user is active") });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+
+    it("previews a saved recipe without mutation and runs it under caller permissions", async () => {
+      const client = await agent("agent-x", "bypass");
+      await workflows.saveRecipe({ id: "press", title: "Press", parameters: [], steps: [{ kind: "act", selector: { role: "AXTextArea" }, action: "press", timeoutMs: 5000 }] });
+      expect(await call(client, "preview_recipe", { id: "press", parameters: {}, pid: 42, window_id: 7 })).toMatchObject({ isError: false, text: expect.stringContaining('"id":"press"') });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+      expect(await call(client, "run_recipe", { id: "press", parameters: {}, pid: 42, window_id: 7 })).toMatchObject({ isError: false, text: expect.stringContaining('"outcome":"completed"') });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toHaveLength(1);
+    });
     it("reads and edits another app without activation or foreground reads", async () => {
       const client = await agent("agent-x", "bypass");
       mac.screen.front = NOTES;

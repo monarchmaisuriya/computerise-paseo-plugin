@@ -32,8 +32,11 @@ export function fakeEngine() {
   const record = (method: string) => async (...args: unknown[]) => void calls.push({ method, args });
   const engine: Engine = {
     backgroundWindows: async () => screen.backgroundWindows,
-    backgroundRead: async (window): Promise<BackgroundState> => ({ window, elements: screen.elements.map((element) => ({ ...element, truncated: false, selection: null, secure: false, writable: true, actions: ["AXPress"] })), cut: false }),
+    backgroundRead: async (window): Promise<BackgroundState> => ({ window, elements: screen.elements.map((element) => ({ ...element, identifier: null, enabled: true, expanded: null, fingerprint: null, truncated: false, selection: null, secure: false, writable: true, actions: ["AXPress"] })), cut: false, offset: 0, includeMenus: false }),
     backgroundAct: async (...args) => { calls.push({ method: "backgroundAct", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
+    backgroundCapture: async () => ({ jpeg: Buffer.from("jpeg"), width: 300, height: 400 }),
+    humanActivity: async () => ({ pid: 99, idleSeconds: 10 }),
+    backgroundText: async () => ({ text: "hello", fingerprint: null }),
     status: async () => {
       calls.push({ method: "status", args: [] });
       if (screen.statusError) throw new Error(screen.statusError);

@@ -7,6 +7,8 @@ import { MODE_DESCRIPTIONS, MODE_LABELS } from "../shared/modes";
 import { errorText } from "./errors";
 import { readiness } from "./panel-state";
 import { listComputerAgents } from "./agents";
+import { WorkflowsPanel } from "./workflows-panel";
+import { useState } from "react";
 
 function modeLabel(mode: Mode): string {
   return MODE_LABELS[mode];
@@ -16,7 +18,8 @@ function screenRecordingLabel(state: ScreenRecording): string {
   return state === "granted" ? "granted" : state === "missing" ? "missing: grant it to Paseo, then reopen Paseo" : "not checked yet";
 }
 
-export function ComputerPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProps) {
+export function ComputerPanel(props: PluginWorkspacePanelProps) {
+  const { theme, layout, workspaceId } = props;
   const paseo = usePaseo();
   const status = useRpc(panelStatusRpc);
   const image = useRpc(panelScreenshotRpc);
@@ -26,6 +29,7 @@ export function ComputerPanel({ theme, layout, workspaceId }: PluginWorkspacePan
   const answer = useRpc(answerApprovalRpc);
   const permission = useRpc(permissionActionRpc);
   const queryClient = useQueryClient();
+  const [privacyEpoch, setPrivacyEpoch] = useState(0);
   const query = useQuery({ queryKey: ["computerise-panel"], queryFn: () => status({}), refetchInterval: 2_000 });
   // Its own query, so a long engine call never holds back the controls above.
   const healthQuery = useQuery({ queryKey: ["computerise-panel-health"], queryFn: () => healthRpc({}), refetchInterval: 5_000 });
@@ -34,9 +38,10 @@ export function ComputerPanel({ theme, layout, workspaceId }: PluginWorkspacePan
   const shotQuery = useQuery({ queryKey: ["computerise-panel-shot", shotId], queryFn: () => image({ id: shotId as string }), enabled: shotId !== null, staleTime: Infinity });
   const agentQuery = useQuery({ queryKey: ["computerise-panel-agents", workspaceId], queryFn: () => listComputerAgents((options) => paseo.agents.list(options)), refetchInterval: 5_000 });
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ["computerise-panel"] });
-  const stop = useMutation({ mutationFn: (stopped: boolean) => setStop({ stopped }), onSuccess: refresh });
+  const clearPreviews = () => { setPrivacyEpoch((epoch) => epoch + 1); queryClient.removeQueries({ queryKey: ["computerise-panel-shot"] }); };
+  const stop = useMutation({ mutationFn: (stopped: boolean) => { clearPreviews(); return setStop({ stopped }); }, onSuccess: refresh });
   const decide = useMutation({ mutationFn: (input: { requestId: string; agentId: string; allow: boolean; scope: ApprovalScope }) => answer(input), onSuccess: refresh });
-  const change = useMutation({ mutationFn: ({ agentId, mode }: { agentId: string; mode: Mode }) => setMode({ agentId, mode }), onSuccess: refresh });
+  const change = useMutation({ mutationFn: ({ agentId, mode }: { agentId: string; mode: Mode }) => { clearPreviews(); return setMode({ agentId, mode }); }, onSuccess: refresh });
   const fix = useMutation({ mutationFn: (action: PermissionAction) => permission({ action }), onSuccess: (fresh) => queryClient.setQueryData(["computerise-panel-health"], fresh) });
   const styles = {
     screen: { flex: 1, backgroundColor: theme.colors.surface0 } as const,
@@ -95,6 +100,7 @@ export function ComputerPanel({ theme, layout, workspaceId }: PluginWorkspacePan
         </View>
       </View>
 
+      <WorkflowsPanel key={`${privacyEpoch}:${data.stopped}`} {...props} onPrivacyChange={clearPreviews} />
       <View style={styles.card}>
         <Text style={styles.heading}>Agent permissions</Text>
         <Text style={styles.muted}>Ask is the default. Automatic still asks before global shortcuts. Bypass never asks.</Text>

@@ -175,13 +175,34 @@ export class MacEngine {
     return (await this.script("background", { kind: "list" }, z.object({ windows: z.array(backgroundWindowSchema) }))).windows;
   }
 
-  backgroundRead(window: BackgroundWindow): Promise<BackgroundState> {
-    return this.script("background", { kind: "read", pid: window.pid, windowId: window.id, identity: window }, backgroundStateSchema);
+  backgroundRead(window: BackgroundWindow, options: { offset?: number; limit?: number; includeMenus?: boolean } = {}): Promise<BackgroundState> {
+    return this.script("background", { kind: "read", pid: window.pid, windowId: window.id, identity: window, ...options }, backgroundStateSchema);
   }
 
-  backgroundAct(state: BackgroundState, element: number, action: BackgroundAction, text?: string) {
+  backgroundAct(state: BackgroundState, element: number, action: BackgroundAction, text?: string, range?: number[]) {
     requireIntIn("element", element, 1, state.elements.length);
-    return this.script("background", { kind: "act", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, action, text }, backgroundResultSchema);
+    return this.script("background", { kind: "act", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, action, text, range, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus }, backgroundResultSchema);
+  }
+  backgroundText(state: BackgroundState, element: number, range: number[]): Promise<{ text: string; fingerprint: string | null }> {
+    requireIntIn("element", element, 1, state.elements.length);
+    return this.script("background", { kind: "text", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, range, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus }, z.object({ text: z.string().max(2000), fingerprint: z.string().nullable() }));
+  }
+
+  async backgroundCapture(window: BackgroundWindow): Promise<Capture> {
+    const current = (await this.backgroundWindows()).find((candidate) => candidate.pid === window.pid && candidate.id === window.id);
+    if (JSON.stringify(current) !== JSON.stringify(window)) throw new Error("The selected window changed before capture");
+    await mkdir(this.scratchDir, { recursive: true, mode: 0o700 });
+    const file = join(this.scratchDir, `${randomUUID()}.jpg`);
+    try {
+      await this.run("screencapture", ["-x", "-o", "-l", String(window.id), "-t", "jpg", file], CAPTURE_TIMEOUT_MS);
+      const after = (await this.backgroundWindows()).find((candidate) => candidate.pid === window.pid && candidate.id === window.id);
+      if (JSON.stringify(after) !== JSON.stringify(window)) throw new Error("The selected window changed during capture");
+      return { jpeg: await readFile(file), width: window.width, height: window.height };
+    } finally { await rm(file, { force: true }); }
+  }
+
+  humanActivity(): Promise<{ pid: number | null; idleSeconds: number }> {
+    return this.script("humanActivity", {}, z.object({ pid: z.number().nullable(), idleSeconds: z.number() }));
   }
 
   async openPrivacySettings(pane: PrivacyPane): Promise<void> {

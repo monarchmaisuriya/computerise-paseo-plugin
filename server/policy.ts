@@ -42,6 +42,7 @@ export class LeaseHeldError extends Error {
 // Each take by an agent that did not hold the screen starts a new turn number, so an action planned
 // before a release (turn end, close, Stop, idle) can tell it no longer holds the screen it planned on.
 export class Lease {
+  private readonly waiting: string[] = [];
   private holder: { agentId: string; workingApp: AppRef | null; lastCall: number; turn: number } | null = null;
   private turns = 0;
 
@@ -62,6 +63,8 @@ export class Lease {
       holder.lastCall = this.now();
       return holder.turn;
     }
+    if (this.waiting.length && this.waiting[0] !== agentId) throw new LeaseHeldError(this.waiting[0]);
+    this.cancelWait(agentId);
     this.turns += 1;
     this.holder = { agentId, workingApp: null, lastCall: this.now(), turn: this.turns };
     return this.turns;
@@ -87,8 +90,21 @@ export class Lease {
     if (this.holder?.agentId === agentId) this.holder = null;
   }
 
+  enqueue(agentId: string): number {
+    if (this.holderId() === agentId) return 0;
+    if (!this.waiting.includes(agentId)) {
+      if (this.waiting.length >= 50) throw new Error("The control queue is full (50 agents)");
+      this.waiting.push(agentId);
+    }
+    return this.waiting.indexOf(agentId) + 1;
+  }
+
+  cancelWait(agentId: string): void { const index = this.waiting.indexOf(agentId); if (index !== -1) this.waiting.splice(index, 1); }
+  queue(): string[] { return [...this.waiting]; }
+
   releaseAll(): void {
     this.holder = null;
+    this.waiting.length = 0;
   }
 
   workingApp(agentId: string): AppRef | null {
