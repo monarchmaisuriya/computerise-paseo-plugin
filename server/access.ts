@@ -20,7 +20,7 @@ export class WorkflowStore {
   }
 
   scope(agentId: string): Scope | undefined { return this.invalid || this.denied.has(agentId) ? { apps: [] } : this.state.scopes[agentId]; }
-  paused(agentId: string): boolean { return this.state.paused.includes(agentId); }
+  paused(agentId: string): boolean { return this.state.paused.includes(agentId) || (this.denied.has(agentId) && this.requestedPaused.get(agentId) === true); }
   snapshot(): State { return stateSchema.parse(this.state); }
   recipe(id: string): Recipe { const recipe = this.state.recipes.find((recipe) => recipe.id === id); if (!recipe) throw new Error(`No saved recipe ${id}`); return recipeSchema.parse(recipe); }
 

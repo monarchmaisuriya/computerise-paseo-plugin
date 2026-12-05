@@ -21,6 +21,18 @@ describe("workflow access storage", () => {
     expect(reopened.paused("agent-x")).toBe(true);
     expect(reopened.scope("agent-y")).toBeUndefined();
   });
+  it("manual pause takes effect while its write is pending and remains after write failure", async () => {
+    const path = join(tempDir("computerise-pause-failure-"), "workflows.json");
+    let rejectWrite!: (error: Error) => void;
+    const store = await WorkflowStore.open(path, () => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+    const saving = store.setPaused("agent-x", true);
+    const rejected = expect(saving).rejects.toThrow("Disk unavailable");
+    expect(store.paused("agent-x")).toBe(true);
+    await Promise.resolve();
+    rejectWrite(new Error("Disk unavailable"));
+    await rejected;
+    expect(store.paused("agent-x")).toBe(true);
+  });
   it("an earlier successful save cannot clear a later pending restriction", async () => {
     const root = tempDir("computerise-access-race-");
     const path = join(root, "workflows.json");

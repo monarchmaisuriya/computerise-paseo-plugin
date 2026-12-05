@@ -6,7 +6,7 @@ Version 0.9.0 adds explicit Bypass approvals, clearer permission and readiness c
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.12.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.13.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -24,7 +24,7 @@ Current release: **v0.12.0**. Computerise follows [Semantic Versioning](https://
 - Per-agent `off`, `ask`, `auto`, and explicitly selected `bypass` modes
 - Allow and Deny cards in agent chats, plus "Allow <app> this turn" for pointer actions; each waiting request also shows a desktop notification naming the chat
 - A one-agent-at-a-time screen lease
-- Built-in blocks for terminals, code-running apps, System Settings, and password managers; Paseo input is allowed only in Bypass, which also cover the apps inside their bundles
+- Outside Bypass, built-in app blocks and inherited helper-app blocks; Bypass grants unrestricted app access
 - Global Stop and Resume controls
 - Accessibility, Screen Recording, and engine health in the Computer panel, with buttons to open the matching System Settings pane, ask macOS for the Accessibility prompt, and check Screen Recording
 - Audit logging that records typed character counts, never typed text
@@ -83,7 +83,7 @@ shared/           -> validated contracts and blocklist data
 
 Choose **Bypass approvals** in the Computer panel or workspace header, or use `/computer bypass`. No input action asks for approval, including Command, Control, and Option shortcuts. Automatic mode still asks for those shortcuts. Bypass is never the default and normal mode cycling never enters it.
 
-Stop, caller identity, the exclusive screen lease, rate limits, capture masking, explicit app blocks, and other built-in target blocks remain enforced. Paseo itself is operable in Bypass, including its permission and approval controls. Global shortcuts can invoke other apps, including blocked apps, so direct target blocks do not contain their effects. Only use Bypass for an agent you trust. Changing Bypass to a lower mode interrupts its running input and rechecks queued shortcuts.
+Stop, pause, cancellation, caller identity, the exclusive screen lease, rate limits, macOS permissions and exact-target checks remain enforced. Bypass ignores built-in/user app blocks, hidden-app rules and saved app/window restrictions, including Paseo permission controls and signed-in sensitive apps. Visible content returned to the agent goes to its model provider. Only use Bypass for an agent you trust. Changing Bypass to a lower mode interrupts its running input and rechecks queued shortcuts.
 
 The panel distinguishes missing permissions from readiness, includes background agents across every list page, names the controlling agent, and labels screenshots as historical rather than live. Action results distinguish sending input from verifying the intended effect. Pointer input checks the process as well as the app immediately before posting; typing checks the foreground receiver before every character. Foreground input is still global and a nonactivating panel may receive keys without becoming the front app. This is not background window control.
 
@@ -101,7 +101,7 @@ Supported background actions are `press`, `set_value` (replace an editable value
 
 The window is bound to its process launch identity, window ID, bounds, and a fresh control signature. A closed/moved window, restarted process, changed control value or selection requires another read. Observations expire after 120 seconds and clear on mode changes, Stop, turn end, or close. Ambiguous window matching refuses. Secure fields cannot be read or edited, and text editing refuses values longer than the 2000-unit observation bound. Identical replacement controls with identical public attributes cannot be distinguished.
 
-Ask still requests approval for background input. Bypass skips approval only; direct target blocks, Stop, identity, rate limits and the one-agent lease still apply. Reads never inspect the unrelated foreground app. Each accepted action returns the selected window's state, not a foreground snapshot. An accepted accessibility action is not proof that the intended task succeeded. An app can activate itself as a consequence of an action; the tool reports a focus/pointer change instead of hiding it or automatically retrying.
+Ask still requests approval for background input. Bypass skips approvals and ignores app blocks and saved scope; Stop, pause, identity, rate limits and the one-agent lease still apply. Reads never inspect the unrelated foreground app. Each accepted action returns the selected window's state, not a foreground snapshot. An accepted accessibility action is not proof that the intended task succeeded. An app can activate itself as a consequence of an action; the tool reports a focus/pointer change instead of hiding it or automatically retrying.
 
 Run `npm run test:background-live` on macOS with existing Accessibility permission to build a disposable native fixture and verify background read, replacement, insertion, and checkbox press while measuring foreground and pointer. The fixture requires local Xcode Command Line Tools for tests only; the shipped plugin adds no compiler or native-helper dependency.
 
@@ -122,9 +122,9 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 
 Select a window in the Computer panel and inspect the capabilities actually advertised by its controls. Inspection is not a guarantee that every control supports every operation. Capture selected window returns only that window; a changed identity or privacy rule refuses the image.
 
-For an agent ID, grant only the selected app, grant only that exact process/window, deny all windows, or remove restrictions. Restricted agents cannot use legacy foreground screenshot/coordinate tools, because those cannot honor exact-window boundaries. Bypass skips approval, never scope or app blocks. A closed/restarted scoped window requires a fresh human grant. Host-user inspection is a human management surface, not execute-as-agent access.
+For an agent ID, grant only the selected app, grant only that exact process/window, deny all windows, or remove restrictions. Outside Bypass, restricted agents cannot use legacy foreground screenshot/coordinate tools because those cannot honor exact-window boundaries. Bypass ignores saved scope and app blocks; saved rules resume immediately when Bypass ends. A closed/restarted scoped window requires a fresh human grant. Host-user inspection is a human management surface, not execute-as-agent access.
 
-Restrictions and recipes are stored in private `workflows.json` under Computerise plugin data. Missing file is initial unrestricted behavior. Malformed or unreadable permissions deny all desktop access; restore a valid backup before reloading. Concurrent permission writes remain denied until the latest requested update succeeds. Before downgrading to a version without scopes, intentionally remove restrictions with the current version or leave Computerise disabled; an old version cannot enforce them.
+Restrictions and recipes are stored in private `workflows.json` under Computerise plugin data. Missing file is initial unrestricted behavior. Outside Bypass, malformed or unreadable scope permissions deny desktop access; restore a valid backup before reloading. Bypass deliberately ignores application-scope denial, but never manual pause. Concurrent permission writes remain denied until the latest requested update succeeds. Before downgrading to a version without scopes, intentionally remove restrictions with the current version or leave Computerise disabled; an old version cannot enforce them.
 
 ### Human priority and fair control
 
@@ -142,8 +142,14 @@ These features do not make inaccessible canvas controls, arbitrary key chords, d
 
 ## Operate Paseo in Bypass
 
-In Bypass mode, Computerise may click, type, press shortcuts, open Paseo, and use supported background controls inside Paseo itself. Ask and Automatic still block Paseo input. This exception applies to Paseo and its bundled helpers only; other built-in blocks are unchanged.
+In Bypass mode, Computerise may click, type, press shortcuts, open apps, and use supported background controls in any identifiable app, including Paseo. Ask and Automatic still apply their saved app blocks and scopes.
 
-Bypass can operate Paseo permission and approval controls, so it is not a self-approval boundary. Use it only for trusted agents. Stop, manual/human-activity pause, identity, exclusive control, rate limits, app/window restrictions and explicit app blocks still apply. Add `sh.paseo.desktop` to extra input blocks or hidden apps to refuse Paseo even in Bypass. Mode and block rules are checked again immediately before input; leaving Bypass prevents queued Paseo input and interrupts running steps.
+Bypass can operate Paseo permission and approval controls, so it is not a self-approval boundary. Use it only for trusted agents. Stop, manual/human-activity pause, cancellation, identity, exclusive control, rate limits, macOS permissions and exact-target checks still apply. App blocks, hidden-app rules and saved scope do not restrict Bypass. Mode is checked again immediately before input; leaving Bypass restores restrictions, refuses queued unauthorized input and interrupts running steps.
 
-This changes authorization, not app capabilities: background actions still require supported accessibility controls. No automated test clicks Paseo permission UI; endpoint tests use a simulated macOS boundary. Returning to v0.11.0 restores the built-in Paseo input block without changing saved modes.
+This changes authorization, not app capabilities: background actions still require supported accessibility controls. No automated test clicks Paseo permission UI; endpoint tests use a simulated macOS boundary. Returning to v0.12.0 restores its narrower Bypass rules without changing saved modes or restrictions.
+
+## Unrestricted Bypass access
+
+Version 0.13.0 changes Bypass for both newly selected and already-saved Bypass agents. It grants all-app access without approvals, ignoring built-in and user-added input/view blocks, hidden-app masks and per-agent app/window scope. This includes terminals, system settings, signed-in credential apps and Paseo permission/approval controls. Visible sensitive content can reach the model provider; screenshots are not secret-pixel redaction. Use only for trusted agents.
+
+Stop, manual pause (including a pause whose save is pending or failed), Off, cancellation, exact-target validation, single-agent control, limits and macOS grants remain enforced. Password-field accessibility values stay redacted and unsupported background controls remain unsupported. The display/front-app screenshot composition preference remains honored. Saved restrictions are never deleted and resume immediately outside Bypass. If an operation is withdrawn after input but before result delivery, no captured state is returned and the result warns that input may already have occurred; inspect before retrying.

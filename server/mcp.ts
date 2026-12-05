@@ -238,7 +238,21 @@ export class ComputerMcp {
   }
 
   private requireWindowScope(agentId: string, window: BackgroundWindow): void {
-    if (!scopeAllows(this.options.workflows?.scope(agentId), window)) throw new Refusal("This window is outside the agent's allowed scope");
+    if (!scopeAllows(this.effectiveScope(agentId), window)) throw new Refusal("This window is outside the agent's allowed scope");
+  }
+  private effectiveScope(agentId: string) {
+    return this.requireRunning(agentId) === "bypass" ? undefined : this.options.workflows?.scope(agentId);
+  }
+  private appBlock(agentId: string, app: AppRef | { bundleId: string | null; within: readonly string[] }, settings: Settings) {
+    return blockLevel(app, settings, this.requireRunning(agentId));
+  }
+  private requireOperation(agentId: string, context: CallContext, mode?: Mode): void {
+    if (context.signal?.aborted || (context.epoch !== undefined && context.epoch !== (this.operationEpochs.get(agentId) ?? 0)) || (mode !== undefined && this.options.control.mode(agentId) !== mode) || (mode !== undefined && (this.options.control.stopped() || this.options.workflows?.paused(agentId)))) {
+      this.options.elements.clear(agentId);
+      this.clearBackground(agentId);
+      this.options.panel?.clearImage();
+      throw new Refusal("This operation was revoked; no captured state was returned. Input may already have occurred; inspect before retrying");
+    }
   }
   private executions: Promise<unknown> = Promise.resolve();
   // Tool calls still running, by seat and request id. Each POST gets its own MCP server, so a
@@ -251,7 +265,7 @@ export class ComputerMcp {
       kind: "read",
       run: async (agentId, _args, status, settings) => {
         const pid = capturedPid(status, settings);
-        const { shot, note } = await this.hidingCapture(settings, (hide) => options.engine.screenshot(pid, hide));
+        const { shot, note } = await this.hidingCapture(agentId, settings, (hide) => options.engine.screenshot(pid, hide));
         const front = status.front ? appLabel(status.front) : "none";
         const scope = pid === null ? "" : "; only the front app's windows are shown, the rest is black";
         return {
@@ -267,19 +281,23 @@ export class ComputerMcp {
 
   // A full-display capture shows every app, so the windows of apps blocked from view are blacked
   // out. The front-app scope shows only the front app, which read() refuses when it is blocked.
-  private async hiddenWindows(settings: Settings): Promise<Rect[]> {
+  private async hiddenWindows(agentId: string, settings: Settings): Promise<Rect[]> {
+    if (this.requireRunning(agentId) === "bypass") return [];
     if (settings.screenshotScope !== "display") return [];
     const windows = await this.options.engine.onScreenWindows();
-    return windows.filter((window) => blockLevel(window, settings) === "no-view").map(({ x, y, width, height }) => ({ x, y, width, height }));
+    return windows.filter((window) => this.appBlock(agentId, window, settings) === "no-view").map(({ x, y, width, height }) => ({ x, y, width, height }));
   }
 
   // The hidden windows are listed again after the capture: one that appeared or moved meanwhile may
   // be in the image unmasked, so the image is refused rather than returned.
-  private async hidingCapture(settings: Settings, capture: (hide: Rect[]) => Promise<Capture>): Promise<{ shot: Capture; note: string }> {
-    const hide = await this.hiddenWindows(settings);
+  private async hidingCapture(agentId: string, settings: Settings, capture: (hide: Rect[]) => Promise<Capture>): Promise<{ shot: Capture; note: string }> {
+    const mode = this.requireRunning(agentId);
+    const generation = this.backgroundGeneration;
+    const hide = await this.hiddenWindows(agentId, settings);
     const shot = await capture(hide);
     const key = (rects: Rect[]) => JSON.stringify(rects.map(({ x, y, width, height }) => [x, y, width, height]).sort());
-    if (key(await this.hiddenWindows(settings)) !== key(hide)) throw new Refusal("A hidden app's window moved or appeared while capturing; take the screenshot again");
+    if (key(await this.hiddenWindows(agentId, settings)) !== key(hide)) throw new Refusal("A hidden app's window moved or appeared while capturing; take the screenshot again");
+    if (this.requireRunning(agentId) !== mode || generation !== this.backgroundGeneration) throw new Refusal("Capture access changed while reading; take a new screenshot");
     return { shot, note: hide.length > 0 ? "; windows of apps hidden from view are blacked out" : "" };
   }
 
@@ -301,9 +319,9 @@ export class ComputerMcp {
   }
 
   // Never reads an app blocked from view, the same rule the read path applies.
-  private async controlsBefore(status: ScreenStatus, settings: Settings, max: number): Promise<Observed["before"]> {
+  private async controlsBefore(agentId: string, status: ScreenStatus, settings: Settings, max: number): Promise<Observed["before"]> {
     const front = status.front;
-    if (!front || blockLevel(front, settings) === "no-view") return null;
+    if (!front || this.appBlock(agentId, front, settings) === "no-view") return null;
     return { pid: front.pid, elements: (await this.options.engine.uiSnapshot(front.pid, max)).elements };
   }
 
@@ -401,6 +419,8 @@ export class ComputerMcp {
   }
 
   private async read<A>(agentId: string, spec: ReadSpec<A>, args: A, status: ScreenStatus, settings: Settings, afterAction: boolean, turn = 0, signal?: AbortSignal) {
+    const mode = this.requireRunning(agentId);
+    const epoch = this.operationEpochs.get(agentId) ?? 0;
     if (spec.background) {
       this.clearBackground(agentId);
       const readGeneration = this.backgroundGeneration;
@@ -412,11 +432,13 @@ export class ComputerMcp {
       return { content: result.content, target: null };
     }
     const front = status.front;
-    if (front && blockLevel(front, settings) === "no-view") throw new Refusal(`${appLabel(front)} is blocked from view`);
+    if (front && this.appBlock(agentId, front, settings) === "no-view") throw new Refusal(`${appLabel(front)} is blocked from view`);
     const result = await spec.run(agentId, args, status, settings);
     const after = await this.options.engine.status();
-    if (this.options.workflows?.scope(agentId)) throw new Refusal("Foreground capture is outside this agent's current window restrictions");
-    if (after.front && blockLevel(after.front, settings) === "no-view") throw new Refusal(`${appLabel(after.front)} is blocked from view`);
+    const finalSettings = await this.options.settings();
+    if (this.requireRunning(agentId) !== mode || epoch !== (this.operationEpochs.get(agentId) ?? 0) || signal?.aborted) throw new Refusal("Read access changed while reading; request a fresh observation");
+    if (this.effectiveScope(agentId)) throw new Refusal("Foreground capture is outside this agent's current window restrictions");
+    if (after.front && this.appBlock(agentId, after.front, finalSettings) === "no-view") throw new Refusal(`${appLabel(after.front)} is blocked from view`);
     if (after.front?.pid !== front?.pid || after.front?.bundleId !== front?.bundleId) throw new Refusal("The screen changed while reading; try again");
     // Input goes where the agent chose to look or what it opened; an automatic read after an action
     // (for example while an app opened by open_app is still launching) never redirects it.
@@ -469,7 +491,7 @@ export class ComputerMcp {
       if (!sameApps(planned.apps, actual.apps)) throw new Refusal("The screen changed while waiting; take a new screenshot");
       const executionStatus = await this.options.engine.status();
       const executionSettings = await this.options.settings();
-      if (!spec.background && this.options.workflows?.scope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
+      if (!spec.background && this.effectiveScope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
       this.requireRunning(agentId);
       if (this.options.failsafe.tripped(executionStatus.cursor)) {
         await this.stopAll();
@@ -477,12 +499,12 @@ export class ComputerMcp {
       }
       this.requireInputAllowed(agentId, actual.apps, executionSettings);
       const max = this.options.elements.get(agentId)?.max ?? SNAPSHOT_ELEMENTS;
-      const before = spec.background ? null : actual.live && actual.element ? { pid: actual.element.pid, elements: actual.live.elements } : await this.controlsBefore(executionStatus, executionSettings, max);
+      const before = spec.background ? null : actual.live && actual.element ? { pid: actual.element.pid, elements: actual.live.elements } : await this.controlsBefore(agentId, executionStatus, executionSettings, max);
       // The read above can take seconds, so everything is checked again right before the input.
       const finalSettings = await this.options.settings();
       this.requireInputAllowed(agentId, actual.apps, finalSettings);
       this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
-      if (!spec.background && this.options.workflows?.scope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
+      if (!spec.background && this.effectiveScope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
       if (actual.background) this.requireWindowScope(agentId, actual.background.window);
       const interrupt = () => this.options.engine.interrupt();
       signal?.addEventListener("abort", interrupt, { once: true });
@@ -500,10 +522,10 @@ export class ComputerMcp {
         try {
           this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
           const freshSettings = await this.options.settings();
-          if (blockLevel(actual.background.window, freshSettings) === "no-view") throw new Refusal("The selected app is blocked from view");
+          if (this.appBlock(agentId, actual.background.window, freshSettings) === "no-view") throw new Refusal("The selected app is blocked from view");
           const generation = this.backgroundGeneration;
           const requireDisclosure = (state: BackgroundState, settings: Settings) => {
-            if (blockLevel(state.window, settings) === "no-view") throw new Refusal("The selected app is blocked from view");
+            if (this.appBlock(agentId, state.window, settings) === "no-view") throw new Refusal("The selected app is blocked from view");
             this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
             if (generation !== this.backgroundGeneration) throw new Refusal("Verification access was revoked");
             this.requireWindowScope(agentId, state.window);
@@ -543,15 +565,17 @@ export class ComputerMcp {
   // passes the same stop, mode, corner, lease, and view checks as a read the agent asked for
   // separately, and is audited as one. The state read belongs to every action, so only a screenshot
   // the agent asked for is charged to its call limit.
-  private async readAfterAction(agentId: string, tool: "screenshot" | "ui_snapshot", spec: ReadSpec<Record<string, never>>, refusal: string): Promise<Content[]> {
+  private async readAfterAction(agentId: string, tool: "screenshot" | "ui_snapshot", spec: ReadSpec<Record<string, never>>, refusal: string, context: CallContext): Promise<Content[]> {
     const { audit, panel, calls } = this.options;
     let target: string | null = null;
     try {
       const mode = this.requireRunning(agentId);
+      this.requireOperation(agentId, context, mode);
       if (tool === "screenshot") calls.take(agentId);
-      const result = await this.onScreen(agentId, mode, spec, {}, true);
+      const result = await this.onScreen(agentId, mode, spec, {}, true, context);
       target = result.target;
       await audit.record({ agentId, tool, target, outcome: "ok" }).catch(auditFailed);
+      this.requireOperation(agentId, context, mode);
       panel?.activity({ agentId, tool, target, outcome: "ok" });
       return result.content;
     } catch (error) {
@@ -565,10 +589,10 @@ export class ComputerMcp {
 
   // What the action changed in the front window. Numbers from before the action may now name other
   // controls, so they are replaced by this read, or dropped if it is refused.
-  private async stateAfterAction(agentId: string, { before, max }: Observed): Promise<Content[]> {
+  private async stateAfterAction(agentId: string, { before, max }: Observed, context: CallContext): Promise<Content[]> {
     this.options.elements.clear(agentId);
     const spec = this.controlsSpec(max, (front, after) => describeChange(before, { pid: front.pid, app: { bundleId: front.bundleId, name: front.name, within: front.within }, elements: after.elements, cut: after.cut }));
-    return this.readAfterAction(agentId, "ui_snapshot", spec, "No state");
+    return this.readAfterAction(agentId, "ui_snapshot", spec, "No state", context);
   }
 
   // afterAction marks the reads that report an action's own result: they keep the agent's own
@@ -637,7 +661,7 @@ export class ComputerMcp {
       if (context.epoch === undefined) context = { ...context, epoch };
       else if (context.epoch !== epoch) throw new Refusal("This operation was revoked; start a new request");
       const mode = spec.kind === "info" ? this.options.control.mode(agentId) : this.requireRunning(agentId);
-      if (this.options.workflows?.scope(agentId) && ["click", "cursor_position", "drag", "key", "move", "open_app", "screenshot", "scroll", "type", "ui_snapshot", "zoom"].includes(tool)) throw new Refusal("This agent has app/window restrictions; use the scoped window tools instead of foreground desktop tools");
+      if (spec.kind !== "info" && this.effectiveScope(agentId) && ["click", "cursor_position", "drag", "key", "move", "open_app", "screenshot", "scroll", "type", "ui_snapshot", "zoom"].includes(tool)) throw new Refusal("This agent has app/window restrictions; use the scoped window tools instead of foreground desktop tools");
       calls.take(agentId);
       if (spec.kind === "action") rates.take(agentId);
       const result =
@@ -645,11 +669,14 @@ export class ComputerMcp {
       target = result.target;
       // The tool already ran, so a failed audit write must not tell the agent it failed (it would retry).
       await audit.record({ agentId, tool, target, outcome: "ok", chars }).catch(auditFailed);
+      this.requireOperation(agentId, context, spec.kind === "info" ? undefined : mode);
       this.options.panel?.activity({ agentId, tool, target, outcome: "ok", chars });
       if (!result.observed) return { content: result.content };
       await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
-      const state = await this.stateAfterAction(agentId, result.observed);
-      const shot = wantsScreenshot(args) ? await this.readAfterAction(agentId, "screenshot", this.screenshotSpec, "No screenshot") : [];
+      this.requireOperation(agentId, context, mode);
+      const state = await this.stateAfterAction(agentId, result.observed, context);
+      const shot = wantsScreenshot(args) ? await this.readAfterAction(agentId, "screenshot", this.screenshotSpec, "No screenshot", context) : [];
+      this.requireOperation(agentId, context, mode);
       return { content: [...result.content, ...state, ...shot] };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -686,7 +713,7 @@ export class ComputerMcp {
     const selectedWindow = async (pid: number, id: number, settings: Settings, agentId: string): Promise<BackgroundWindow> => {
       const window = (await engine.backgroundWindows()).find((window) => window.pid === pid && window.id === id);
       if (!window) throw new Refusal("The selected window is gone; call list_windows");
-      if (blockLevel(window, settings) === "no-view") throw new Refusal("The selected app is blocked from view");
+      if (this.appBlock(agentId, window, settings) === "no-view") throw new Refusal("The selected app is blocked from view");
       this.requireWindowScope(agentId, window);
       return window;
     };
@@ -696,7 +723,7 @@ export class ComputerMcp {
       run: async (agentId, _args, _status, settings) => {
         const listed = await engine.backgroundWindows();
         const current = await this.options.settings();
-        const windows = listed.filter((window) => blockLevel(window, settings) !== "no-view" && blockLevel(window, current) !== "no-view" && scopeAllows(this.options.workflows?.scope(agentId), window));
+        const windows = listed.filter((window) => this.appBlock(agentId, window, settings) !== "no-view" && this.appBlock(agentId, window, current) !== "no-view" && scopeAllows(this.effectiveScope(agentId), window));
         return { content: textContent(windows.map((window) => `window_id=${window.id} pid=${window.pid} ${window.name} (${window.bundleId ?? "unknown"}) ${JSON.stringify(window.title)}`).join("\n") || "No readable windows on screen") };
       },
     });
@@ -707,14 +734,14 @@ export class ComputerMcp {
       const turn = lease.take(agentId);
       const generation = this.backgroundGeneration;
       const window = await selectedWindow(args.pid, args.window_id, await this.options.settings(), agentId);
-      const state = await engine.backgroundRead(window, { limit: 2000, includeMenus: !this.options.workflows?.scope(agentId)?.windows });
+      const state = await engine.backgroundRead(window, { limit: 2000, includeMenus: !this.effectiveScope(agentId)?.windows });
       const finalSettings = await this.options.settings();
       this.requireRunning(agentId);
       this.requireTurn(agentId, turn);
       this.requireWindowScope(agentId, state.window);
       if (context.signal?.aborted || generation !== this.backgroundGeneration) throw new Refusal("The window observation was revoked");
       if (context.epoch !== (this.operationEpochs.get(agentId) ?? 0)) throw new Refusal("This operation was revoked; start a new request");
-      if (blockLevel(state.window, finalSettings) === "no-view") throw new Refusal("The selected app is blocked from view");
+      if (this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("The selected app is blocked from view");
       return state;
     };
     register<{ pid: number; window_id: number; element: number; range: number[] }>("read_text_range", "Read a field text range", "Read 1 to 2000 UTF-16 units from an observed field, comparing its full-value fingerprint. No mutation or foreground fallback.", { ...windowInput, element: z.number().int().min(1).max(2000), range: z.array(z.number().int().min(0).max(1000000)).length(2) }, {
@@ -726,7 +753,7 @@ export class ComputerMcp {
         const result = await engine.backgroundText(state, args.element, args.range);
         const finalSettings = await this.options.settings();
         this.requireRunning(agentId); this.requireWindowScope(agentId, state.window);
-        if (context.signal?.aborted || generation !== this.backgroundGeneration || context.epoch !== (this.operationEpochs.get(agentId) ?? 0) || blockLevel(state.window, finalSettings) === "no-view") throw new Refusal("Text access was revoked");
+        if (context.signal?.aborted || generation !== this.backgroundGeneration || context.epoch !== (this.operationEpochs.get(agentId) ?? 0) || this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("Text access was revoked");
         return textContent(JSON.stringify(result));
       },
     });
@@ -763,15 +790,15 @@ export class ComputerMcp {
         this.requireRunning(agentId); this.requireWindowScope(agentId, state.window);
         this.requireTurn(agentId, turn);
         if (generation !== this.backgroundGeneration || context.epoch !== (this.operationEpochs.get(agentId) ?? 0)) throw new Refusal("Preview access was revoked");
-        if (context.signal?.aborted || blockLevel(state.window, finalSettings) === "no-view") throw new Refusal("Preview access was revoked");
+        if (context.signal?.aborted || this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("Preview access was revoked");
         if (shot.jpeg.length > 10 * 1024 * 1024) throw new Refusal("The window preview exceeds 10 MB");
         return [{ type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" }, { type: "text", text: `Selected window ${state.window.id}, ${shot.width} x ${shot.height}; historical capture` }];
       },
     });
     register<{ operation: "acquire" | "yield" | "cancel" | "status"; timeout_ms?: number }>("control_queue", "Control queue", "Join the FIFO control queue, yield ownership, cancel waiting, or read status. Acquiring control never approves an input action.", { operation: z.enum(["acquire", "yield", "cancel", "status"]), timeout_ms: z.number().int().min(100).max(30000).optional() }, {
       kind: "pause", run: async (args, agentId, context) => {
-        if (args.operation === "yield") { this.revoke(agentId); lease.release(agentId); }
-        if (args.operation === "cancel") { this.revoke(agentId); lease.cancelWait(agentId); }
+        if (args.operation === "yield") { this.revoke(agentId); lease.release(agentId); context.epoch = this.operationEpochs.get(agentId) ?? 0; }
+        if (args.operation === "cancel") { this.revoke(agentId); lease.cancelWait(agentId); context.epoch = this.operationEpochs.get(agentId) ?? 0; }
         if (args.operation === "acquire") {
           const ticket = Symbol("control-request");
           if (this.queueRequests.has(agentId)) throw new Refusal("This agent already has a control request waiting");
@@ -826,9 +853,9 @@ export class ComputerMcp {
       kind: "read", background: true,
       run: async (agentId, args, _status, settings) => {
         const window = await selectedWindow(args.pid, args.window_id, settings, agentId);
-        if (args.include_menus && this.options.workflows?.scope(agentId)?.windows) throw new Refusal("App-wide menus require an app-level grant, not an exact-window grant");
+        if (args.include_menus && this.effectiveScope(agentId)?.windows) throw new Refusal("App-wide menus require an app-level grant, not an exact-window grant");
         const state = await engine.backgroundRead(window, { offset: args.offset, limit: args.limit, includeMenus: args.include_menus });
-        if (blockLevel(state.window, await this.options.settings()) === "no-view") throw new Refusal("The selected app is blocked from view");
+        if (this.appBlock(agentId, state.window, await this.options.settings()) === "no-view") throw new Refusal("The selected app is blocked from view");
         return { content: textContent(describeBackground(state)), accepted: () => { this.backgroundStates.set(agentId, state); this.backgroundReadAt.set(agentId, Date.now()); } };
       },
     });
@@ -936,9 +963,9 @@ export class ComputerMcp {
       { region: z.array(z.number().int()).length(4).describe("[x0, y0, x1, y1] in points") },
       {
         kind: "read",
-        run: async (_agentId, { region }, status, settings) => {
+        run: async (agentId, { region }, status, settings) => {
           const pid = capturedPid(status, settings);
-          const { shot, note } = await this.hidingCapture(settings, (hide) => engine.zoom(region, pid, hide));
+          const { shot, note } = await this.hidingCapture(agentId, settings, (hide) => engine.zoom(region, pid, hide));
           return {
             content: [
               { type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" },

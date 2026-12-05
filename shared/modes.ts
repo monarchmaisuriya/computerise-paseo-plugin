@@ -11,5 +11,5 @@ export const MODE_DESCRIPTIONS: Record<Mode, string> = {
   off: "No screen access or input actions.",
   ask: "Screen reads are allowed. Input actions need your approval.",
   auto: "Input actions run automatically. Command, Control, and Option shortcuts still ask.",
-  bypass: "No action approvals, including global shortcuts. Can operate Paseo itself, including permission and approval controls. Shortcuts can affect other apps, including blocked apps. Stop, app/window restrictions, explicit app blocks, and other built-in blocks still apply.",
+  bypass: "Unrestricted app access without approvals. Ignores built-in app blocks, hidden-app rules and app/window restrictions, including terminals, system and credential apps, and Paseo permission controls. Visible content goes to the model provider. Stop, pause, cancellation, macOS permissions and exact-target checks remain enforced. Password-field values stay redacted.",
 };

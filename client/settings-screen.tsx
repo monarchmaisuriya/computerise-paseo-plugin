@@ -61,7 +61,7 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
           {hasDraft && <Text style={{ color: theme.colors.foregroundMuted, padding: 12 }}>Save your edits below before changing screenshot privacy.</Text>}
         </SettingsCard>
       </SettingsSection>
-      <SettingsSection title="Blocked apps" info="Terminals, code-running apps, System Settings, and password managers are always blocked. Paseo input is blocked except in Bypass, which can operate its permission and approval controls. Add sh.paseo.desktop below to block it explicitly even in Bypass. Password managers are hidden from screenshots as well as input. An app inside a blocked app's bundle inherits its blocks.">
+      <SettingsSection title="Blocked apps" info="These built-in and additional app blocks apply outside Bypass. Bypass ignores input blocks, hidden-app rules and app/window restrictions, including terminals, system and credential apps. Saved rules resume when Bypass ends. Stop and pause remain enforced. Password-field values stay redacted, but screenshots may show sensitive visible content.">
         <SettingsCard>
           <SettingsInput label="Extra apps with input blocked" hint="Bundle IDs separated by commas or new lines." initialValue={settings.values.extraNoInput.join("\n")} disabled={settings.saving} onChangeText={setNoInput} />
           <SettingsInput label="Extra apps hidden and blocked" hint="Bundle IDs separated by commas or new lines." initialValue={settings.values.extraNoView.join("\n")} disabled={settings.saving} onChangeText={setNoView} />
