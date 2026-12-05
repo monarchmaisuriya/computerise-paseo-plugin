@@ -88,7 +88,7 @@ describe("the workspace header mode button", () => {
     const fake = await started({ "agent-1": "ask" }, [slack]);
     expect(live(fake)).toHaveLength(1);
     expect(fake.headers[0]).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer asks", icon: "MonitorCog", behavior: { kind: "menu" } } });
-    expect(items(fake.headers[0]).map((item) => item.title)).toEqual(["Off", "Ask before actions", "Automatic", "Bypass approvals (Paseo controls and global shortcuts allowed)"]);
+    expect(items(fake.headers[0]).map((item) => item.title)).toEqual(["Off", "Ask before actions", "Automatic", "Bypass: unrestricted apps (ignores blocks and scope)"]);
   });
 
   // Paseo focuses the first row when a menu opens, which looks like a selection; the check shows
@@ -115,7 +115,7 @@ describe("the workspace header mode button", () => {
     const fake = await started({ "agent-1": "ask", "agent-2": "off", "agent-3": "off" }, [slack, notes, other]);
     const [ws1, ws2] = live(fake);
     expect(ws1).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer mixed", title: "Computer-use mode for all 2 chats in this workspace" } });
-    expect(items(ws1).map((item) => item.title)).toEqual(["Off for all 2 chats", "Ask before actions for all 2 chats", "Automatic for all 2 chats", "Bypass approvals (Paseo controls and global shortcuts allowed) for all 2 chats"]);
+    expect(items(ws1).map((item) => item.title)).toEqual(["Off for all 2 chats", "Ask before actions for all 2 chats", "Automatic for all 2 chats", "Bypass: unrestricted apps (ignores blocks and scope) for all 2 chats"]);
     await items(ws1)[2].behavior.onPress();
     await settle();
     expect(fake.modes).toEqual({ "agent-1": "auto", "agent-2": "auto", "agent-3": "off" });

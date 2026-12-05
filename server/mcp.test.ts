@@ -73,6 +73,7 @@ describe("the computer MCP endpoint", () => {
   let clients: Client[];
   let workflows: WorkflowStore;
   let onSettingsRead: (() => Promise<void>) | undefined;
+  let audit: AuditLog;
 
   beforeEach(async () => {
     const root = tempDir("computerise-mcp-");
@@ -90,6 +91,7 @@ describe("the computer MCP endpoint", () => {
     currentSettings = settingsSchema.parse({});
     onSettingsRead = undefined;
     workflows = await WorkflowStore.open(join(root, "workflows.json"));
+    audit = new AuditLog(auditPath);
     computer = new ComputerMcp({
       engine: mac.engine,
       tokens,
@@ -102,7 +104,7 @@ describe("the computer MCP endpoint", () => {
       approvals,
       scopes,
       elements: new ElementTables(),
-      audit: new AuditLog(auditPath),
+      audit,
       panel,
       settings: async () => { await onSettingsRead?.(); return currentSettings; },
       agentTitle: async (agentId) => `title of ${agentId}`,
@@ -181,7 +183,7 @@ describe("the computer MCP endpoint", () => {
         reads++;
         if (reads >= 2) {
           state.elements[0].value = "protected-final-value";
-          Object.defineProperty(currentSettings, "extraNoView", { configurable: true, get() { computer.revoke("agent-x"); lease.release("agent-x"); return []; } });
+          onSettingsRead = async () => { onSettingsRead = undefined; computer.revoke("agent-x"); lease.release("agent-x"); };
         }
         return state;
       };
@@ -231,7 +233,7 @@ describe("the computer MCP endpoint", () => {
     });
 
     it("enforces app scope on legacy tools, discovery, preview and background input", async () => {
-      const client = await agent("agent-x", "bypass");
+      const client = await agent("agent-x", "auto");
       await workflows.setScope("agent-x", { apps: [] });
       expect(await call(client, "screenshot")).toMatchObject({ isError: true, text: expect.stringContaining("restrictions") });
       expect(await call(client, "list_windows")).toMatchObject({ isError: false, text: "No readable windows on screen" });
@@ -293,8 +295,8 @@ describe("the computer MCP endpoint", () => {
       expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
     });
 
-    it("refuses explicitly blocked Paseo before background input in Bypass", async () => {
-      const client = await agent("agent-x", "bypass");
+    it("refuses explicitly blocked Paseo before background input in Automatic", async () => {
+      const client = await agent("agent-x", "auto");
       currentSettings.extraNoInput = [PASEO.bundleId];
       mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...PASEO }];
       await call(client, "read_window", { pid: PASEO.pid, window_id: 7 });
@@ -381,6 +383,105 @@ describe("the computer MCP endpoint", () => {
     expect(rows).toEqual([]);
   });
 
+  it("gives Bypass app input despite built-in blocks, explicit blocks and saved deny-all scope", async () => {
+    const client = await agent("agent-x", "bypass");
+    await workflows.setScope("agent-x", { apps: [] });
+    currentSettings.extraNoInput = [PASEO.bundleId];
+    await call(client, "screenshot");
+    mac.screen.under = owner({ ...TEXTEDIT, bundleId: "com.apple.Terminal", name: "Terminal" });
+    expect(await call(client, "click")).toMatchObject({ isError: false });
+    mac.screen.under = owner(PASEO);
+    expect(await call(client, "click")).toMatchObject({ isError: false });
+    expect(rows).toEqual([]);
+    expect(workflows.scope("agent-x")).toEqual({ apps: [] });
+  });
+
+  it("shows blocked background apps and reads them in Bypass", async () => {
+    const client = await agent("agent-x", "bypass");
+    await workflows.setScope("agent-x", { apps: [] });
+    currentSettings.extraNoView = [ONE_PASSWORD.bundleId];
+    mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...ONE_PASSWORD }];
+    expect(await call(client, "list_windows")).toMatchObject({ isError: false, text: expect.stringContaining("1Password") });
+    expect(await call(client, "read_window", { pid: ONE_PASSWORD.pid, window_id: 7 })).toMatchObject({ isError: false });
+    expect(await call(client, "preview_window", { pid: ONE_PASSWORD.pid, window_id: 7 })).toMatchObject({ isError: false });
+  });
+
+  it("does not mask hidden apps in Bypass display screenshots", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.front = ONE_PASSWORD;
+    currentSettings.extraNoView = [ONE_PASSWORD.bundleId];
+    mac.screen.windows = [{ id: 9, bundleId: ONE_PASSWORD.bundleId, within: [], x: 10, y: 20, width: 300, height: 200 }];
+    expect(await call(client, "screenshot")).toMatchObject({ isError: false });
+    expect(mac.calls.find((entry) => entry.method === "screenshot")?.args).toEqual([null, []]);
+  });
+
+  it("lets Bypass recipes and text-range reads ignore saved scope and app blocks", async () => {
+    const client = await agent("agent-x", "bypass");
+    await workflows.setScope("agent-x", { apps: [] });
+    currentSettings.extraNoView = [ONE_PASSWORD.bundleId];
+    mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...ONE_PASSWORD }];
+    await call(client, "read_window", { pid: ONE_PASSWORD.pid, window_id: 7 });
+    expect(await call(client, "read_text_range", { pid: ONE_PASSWORD.pid, window_id: 7, element: 1, range: [0, 5] })).toMatchObject({ isError: false });
+    await workflows.saveRecipe({ id: "press-any-app", title: "Press", parameters: [], steps: [{ kind: "act", selector: { role: "AXTextArea" }, action: "press", timeoutMs: 5000 }] });
+    expect(await call(client, "run_recipe", { id: "press-any-app", parameters: {}, pid: ONE_PASSWORD.pid, window_id: 7 })).toMatchObject({ isError: false, text: expect.stringContaining('"outcome":"completed"') });
+    expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toHaveLength(1);
+  });
+
+  it("restores saved restrictions immediately after leaving Bypass", async () => {
+    const client = await agent("agent-x", "bypass");
+    await workflows.setScope("agent-x", { apps: [] });
+    expect(await call(client, "screenshot")).toMatchObject({ isError: false });
+    await computer.setMode("agent-x", "auto");
+    expect(await call(client, "screenshot")).toMatchObject({ isError: true, text: expect.stringContaining("restrictions") });
+    expect(workflows.scope("agent-x")).toEqual({ apps: [] });
+  });
+
+  it("reports successful control yield while invalidating earlier observations", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "read_window");
+    expect(await call(client, "control_queue", { operation: "yield" })).toMatchObject({ isError: false, text: expect.stringContaining('"holder":null') });
+    expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+  });
+
+  it("reports successful queue cancellation without restoring revoked work", async () => {
+    const client = await agent("agent-x", "bypass");
+    lease.enqueue("agent-x");
+    expect(await call(client, "control_queue", { operation: "cancel" })).toMatchObject({ isError: false, text: expect.stringContaining('"queue":[]') });
+    expect(lease.queue()).toEqual([]);
+  });
+
+  it("discards a Bypass screenshot captured before a downgrade", async () => {
+    const client = await agent("agent-x", "bypass");
+    const capture = mac.engine.screenshot;
+    mac.engine.screenshot = async (...args) => { const shot = await capture(...args); await computer.setMode("agent-x", "auto"); return shot; };
+    const result = await call(client, "screenshot");
+    expect(result.isError).toBe(true);
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
+    expect(panel.snapshot().screenshot).toBeNull();
+  });
+
+  it("does not disclose unrestricted background action state after downgrade during audit", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "read_window");
+    const record = audit.record.bind(audit);
+    vi.spyOn(audit, "record").mockImplementation(async (entry) => { await record(entry); if (entry.tool === "act_window" && entry.outcome === "ok") await computer.setMode("agent-x", "auto"); });
+    const result = await call(client, "act_window");
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("Window 7 of TextEdit");
+    expect(result.text).toContain("Input may already have occurred");
+  });
+
+  it("does not disclose a foreground action snapshot after downgrade during its audit", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    const record = audit.record.bind(audit);
+    vi.spyOn(audit, "record").mockImplementation(async (entry) => { await record(entry); if (entry.tool === "ui_snapshot" && entry.outcome === "ok") await computer.setMode("agent-x", "auto"); });
+    const result = await call(client, "click", { x: 400, y: 220, screenshot: true });
+    expect(result.isError).toBe(true);
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
+    expect(panel.snapshot().screenshot).toBeNull();
+  });
+
   it("allows supported background Paseo input in Bypass", async () => {
     const client = await agent("agent-x", "bypass");
     mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...PASEO }];
@@ -404,7 +505,7 @@ describe("the computer MCP endpoint", () => {
   });
 
   it("keeps Paseo background actions inside the agent's allowed scope", async () => {
-    const client = await agent("agent-x", "bypass");
+    const client = await agent("agent-x", "auto");
     mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...PASEO }];
     await workflows.setScope("agent-x", { apps: [TEXTEDIT.bundleId] });
     expect(await call(client, "read_window", { pid: PASEO.pid, window_id: 7 })).toMatchObject({ isError: true, text: expect.stringContaining("allowed scope") });
@@ -420,8 +521,8 @@ describe("the computer MCP endpoint", () => {
     expect(mac.calls.filter((entry) => entry.method === "type")).toEqual([]);
   });
 
-  it("honors explicit Paseo view blocking even in Bypass", async () => {
-    const client = await agent("agent-x", "bypass");
+  it("honors explicit Paseo view blocking even in Automatic", async () => {
+    const client = await agent("agent-x", "auto");
     mac.screen.front = PASEO;
     currentSettings.extraNoView = [PASEO.bundleId];
     expect(await call(client, "screenshot")).toMatchObject({ isError: true, text: expect.stringContaining("blocked from view") });
@@ -437,8 +538,8 @@ describe("the computer MCP endpoint", () => {
     expect(rows).toEqual([]);
   });
 
-  it("keeps explicit Paseo and unrelated built-in input blocks in Bypass", async () => {
-    const client = await agent("agent-x", "bypass");
+  it("keeps explicit Paseo and unrelated built-in input blocks in Automatic", async () => {
+    const client = await agent("agent-x", "auto");
     await call(client, "screenshot");
     currentSettings.extraNoInput = [PASEO.bundleId];
     mac.screen.under = owner(PASEO);
@@ -456,7 +557,7 @@ describe("the computer MCP endpoint", () => {
   });
 
   it("refuses Paseo input explicitly blocked during the pre-action read", async () => {
-    const client = await agent("agent-x", "bypass");
+    const client = await agent("agent-x", "auto");
     await call(client, "screenshot");
     mac.screen.under = owner(PASEO);
     mac.engine.uiSnapshot = async () => { currentSettings.extraNoInput = [PASEO.bundleId]; return { elements: [], cut: false }; };
@@ -465,7 +566,7 @@ describe("the computer MCP endpoint", () => {
   });
 
   it("uses replaced settings from the final settings read before Paseo input", async () => {
-    const client = await agent("agent-x", "bypass");
+    const client = await agent("agent-x", "auto");
     await call(client, "screenshot");
     mac.screen.under = owner(PASEO);
     mac.engine.uiSnapshot = async () => {
@@ -933,10 +1034,10 @@ describe("the computer MCP endpoint", () => {
   // The state read after the action comes first: it catches the corner push and stops computer use,
   // so the screenshot is then refused as stopped.
   it.each([
-    ["the agent is turned off", async () => control.setMode("agent-x", "off"), "Computer use is off for this agent", "Computer use is off for this agent"],
-    ["the user stops computer use", async () => computer.stopAll(), "Computer use is stopped by the user", "Computer use is stopped by the user"],
-    ["the user pushes the pointer into the corner", async () => void (mac.screen.cursor = { x: 0, y: 0 }), "The pointer is in the top-left corner", "Computer use is stopped by the user"],
-  ])("sends no state or screenshot after an action when %s during it", async (_case, happen, stateReason, reason) => {
+    ["the agent is turned off", async () => control.setMode("agent-x", "off"), true, "Input may already have occurred"],
+    ["the user stops computer use", async () => computer.stopAll(), true, "Input may already have occurred"],
+    ["the user pushes the pointer into the corner", async () => void (mac.screen.cursor = { x: 0, y: 0 }), true, "Input may already have occurred"],
+  ])("sends no state or screenshot after an action when %s during it", async (_case, happen, isError, summary) => {
     const client = await agent("agent-x", "auto");
     await call(client, "screenshot");
     const click = mac.engine.click;
@@ -945,10 +1046,8 @@ describe("the computer MCP endpoint", () => {
       await happen();
     };
     const result = await call(client, "click", { x: 400, y: 220, screenshot: true });
-    expect(result.isError).toBe(false);
-    expect(result.text).toContain("Done: click left at (400, 220) on TextEdit");
-    expect(result.text).toContain(`No state: ${stateReason}`);
-    expect(result.text).toContain(`No screenshot: ${reason}`);
+    expect(result.isError).toBe(isError);
+    expect(result.text).toContain(summary);
     expect(result.content.filter((part) => part.type === "image")).toHaveLength(0);
     expect(mac.effects().filter((effect) => effect.method === "screenshot")).toHaveLength(1);
   });
@@ -987,7 +1086,7 @@ describe("the computer MCP endpoint", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     await control.setMode("agent-x", "ask");
     release();
-    expect((await first).isError).toBe(false);
+    expect(await first).toMatchObject({ isError: true, text: expect.stringContaining("Input may already have occurred") });
     expect(await second).toMatchObject({ isError: true, text: "The agent was switched to ask mode while this action waited; nothing was done" });
     expect(mac.calls.filter((entry) => entry.method === "click")).toHaveLength(1);
     expect(rows).toHaveLength(0);
