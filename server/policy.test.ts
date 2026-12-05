@@ -24,6 +24,22 @@ describe("Bypass mode persistence and rollback", () => {
 const app = (bundleId: string | null, within: string[] = []) => ({ bundleId, within });
 
 describe("the blocklist", () => {
+  it("exempts only the built-in Paseo block in Bypass and respects explicit blocks", () => {
+    expect(blockLevel(app("sh.paseo.desktop"), defaults, "bypass")).toBe("none");
+    expect(blockLevel(app("sh.paseo.desktop"), defaults, "auto")).toBe("no-input");
+    expect(blockLevel(app("sh.paseo.desktop"), defaults, "ask")).toBe("no-input");
+    expect(blockLevel(app("sh.paseo.desktop"), settingsSchema.parse({ extraNoInput: ["sh.paseo.desktop"] }), "bypass")).toBe("no-input");
+    expect(blockLevel(app("sh.paseo.desktop"), settingsSchema.parse({ extraNoView: ["sh.paseo.desktop"] }), "bypass")).toBe("no-view");
+    expect(blockLevel(app("com.apple.Terminal"), defaults, "bypass")).toBe("no-input");
+    expect(blockLevel(app("com.apple.Passwords"), defaults, "bypass")).toBe("no-view");
+  });
+
+  it("applies Bypass to Paseo helpers without weakening other enclosing blocks", () => {
+    expect(blockLevel(app("sh.paseo.helper", ["sh.paseo.desktop"]), defaults, "bypass")).toBe("none");
+    expect(blockLevel(app("sh.paseo.helper", ["sh.paseo.desktop"]), defaults, "auto")).toBe("no-input");
+    expect(blockLevel(app("sh.paseo.helper", ["sh.paseo.desktop", "com.apple.dt.Xcode"]), defaults, "bypass")).toBe("no-input");
+    expect(blockLevel(app("sh.paseo.helper", ["sh.paseo.desktop"]), settingsSchema.parse({ extraNoInput: ["sh.paseo.helper"] }), "bypass")).toBe("no-input");
+  });
   it("blocks input to Paseo, terminals, code runners, and System Settings, and viewing of password managers", () => {
     expect(blockLevel(app("sh.paseo.desktop"), defaults)).toBe("no-input");
     expect(blockLevel(app("com.apple.Terminal"), defaults)).toBe("no-input");

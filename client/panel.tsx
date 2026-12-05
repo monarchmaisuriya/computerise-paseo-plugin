@@ -104,7 +104,7 @@ export function ComputerPanel(props: PluginWorkspacePanelProps) {
       <View style={styles.card}>
         <Text style={styles.heading}>Agent permissions</Text>
         <Text style={styles.muted}>Ask is the default. Automatic still asks before global shortcuts. Bypass never asks.</Text>
-        <Text style={{ color: theme.colors.statusWarning }}>Bypass allows global shortcuts without approval. They can affect other apps, including blocked apps. Use it only for trusted agents.</Text>
+        <Text style={{ color: theme.colors.statusWarning }}>Bypass can operate Paseo itself, including permission and approval controls. Global shortcuts can affect other apps, including blocked apps. Use it only for trusted agents.</Text>
         {agentQuery.isPending && <Text style={styles.muted}>Loading agents</Text>}
         {agentQuery.error && <Text style={{ color: theme.colors.statusDanger }}>Could not load agents: {errorText(agentQuery.error)}</Text>}
         {!agentQuery.isPending && !agentQuery.error && workspaceAgents.length === 0 && <Text style={styles.muted}>No agents in this workspace. Create a chat to configure its computer access.</Text>}

@@ -4,7 +4,7 @@ import { MODE_LABELS } from "../shared/modes";
 import type { ApprovalNotices } from "./approval-notices";
 
 const LABEL: Record<Mode, string> = { off: "Computer off", ask: "Computer asks", auto: "Computer auto", bypass: "Computer bypass" };
-const CHOICE = { ...MODE_LABELS, bypass: "Bypass approvals (global shortcuts unrestricted)" };
+const CHOICE = { ...MODE_LABELS, bypass: "Bypass approvals (Paseo controls and global shortcuts allowed)" };
 
 const title = (count: number) => (count === 1 ? "Computer-use mode for this workspace's chat" : `Computer-use mode for all ${count} chats in this workspace`);
 // The mode every chat in the workspace is in, or null while they differ.

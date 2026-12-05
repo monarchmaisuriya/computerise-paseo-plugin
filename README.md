@@ -6,7 +6,7 @@ Version 0.9.0 adds explicit Bypass approvals, clearer permission and readiness c
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.11.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.12.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -24,7 +24,7 @@ Current release: **v0.11.0**. Computerise follows [Semantic Versioning](https://
 - Per-agent `off`, `ask`, `auto`, and explicitly selected `bypass` modes
 - Allow and Deny cards in agent chats, plus "Allow <app> this turn" for pointer actions; each waiting request also shows a desktop notification naming the chat
 - A one-agent-at-a-time screen lease
-- Mandatory built-in blocks for Paseo, terminals, code-running apps, System Settings, and password managers, which also cover the apps inside their bundles
+- Built-in blocks for terminals, code-running apps, System Settings, and password managers; Paseo input is allowed only in Bypass, which also cover the apps inside their bundles
 - Global Stop and Resume controls
 - Accessibility, Screen Recording, and engine health in the Computer panel, with buttons to open the matching System Settings pane, ask macOS for the Accessibility prompt, and check Screen Recording
 - Audit logging that records typed character counts, never typed text
@@ -83,7 +83,7 @@ shared/           -> validated contracts and blocklist data
 
 Choose **Bypass approvals** in the Computer panel or workspace header, or use `/computer bypass`. No input action asks for approval, including Command, Control, and Option shortcuts. Automatic mode still asks for those shortcuts. Bypass is never the default and normal mode cycling never enters it.
 
-Stop, caller identity, the exclusive screen lease, rate limits, capture masking, and direct target app blocks remain enforced. Global shortcuts can invoke other apps, including blocked apps, so direct target blocks do not contain their effects. Only use Bypass for an agent you trust. Changing Bypass to a lower mode interrupts its running input and rechecks queued shortcuts.
+Stop, caller identity, the exclusive screen lease, rate limits, capture masking, explicit app blocks, and other built-in target blocks remain enforced. Paseo itself is operable in Bypass, including its permission and approval controls. Global shortcuts can invoke other apps, including blocked apps, so direct target blocks do not contain their effects. Only use Bypass for an agent you trust. Changing Bypass to a lower mode interrupts its running input and rechecks queued shortcuts.
 
 The panel distinguishes missing permissions from readiness, includes background agents across every list page, names the controlling agent, and labels screenshots as historical rather than live. Action results distinguish sending input from verifying the intended effect. Pointer input checks the process as well as the app immediately before posting; typing checks the foreground receiver before every character. Foreground input is still global and a nonactivating panel may receive keys without becoming the front app. This is not background window control.
 
@@ -139,3 +139,11 @@ Recent actions now retain up to 100 metadata entries, including target/window an
 Recipes are saved and reviewed in the panel as validated JSON: up to 50 recipes, 20 steps, and 20 string parameters. Steps are act, wait, or verify with semantic selectors. `list_recipes` discovers definitions; `preview_recipe` substitutes validated parameters without desktop actions; `run_recipe` executes an immutable copy as the authenticated agent. Each action uses normal scope, mode, approval, limits and stale-target checks. The first error stops the recipe and reports completed steps; there is no automatic retry, rollback or restart resumption. Range actions remain interactive rather than recipe steps. Optional action-step conditions verify expected results before continuing.
 
 These features do not make inaccessible canvas controls, arbitrary key chords, drag/hover or other Spaces safely automatable in the background. Unsupported behavior still refuses.
+
+## Operate Paseo in Bypass
+
+In Bypass mode, Computerise may click, type, press shortcuts, open Paseo, and use supported background controls inside Paseo itself. Ask and Automatic still block Paseo input. This exception applies to Paseo and its bundled helpers only; other built-in blocks are unchanged.
+
+Bypass can operate Paseo permission and approval controls, so it is not a self-approval boundary. Use it only for trusted agents. Stop, manual/human-activity pause, identity, exclusive control, rate limits, app/window restrictions and explicit app blocks still apply. Add `sh.paseo.desktop` to extra input blocks or hidden apps to refuse Paseo even in Bypass. Mode and block rules are checked again immediately before input; leaving Bypass prevents queued Paseo input and interrupts running steps.
+
+This changes authorization, not app capabilities: background actions still require supported accessibility controls. No automated test clicks Paseo permission UI; endpoint tests use a simulated macOS boundary. Returning to v0.11.0 restores the built-in Paseo input block without changing saved modes.

@@ -1,7 +1,7 @@
 {
   "name": "computerise",
   "private": true,
-  "version": "0.11.0",
+  "version": "0.12.0",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
