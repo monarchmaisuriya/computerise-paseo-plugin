@@ -15,16 +15,16 @@ const STRICTNESS: readonly BlockLevel[] = ["none", "no-input", "no-view"];
 
 // An app inside a blocked app's bundle, such as its menu-bar helper, is blocked at least as strictly
 // as every app that contains it.
-export function blockLevel(app: { bundleId: string | null; within: readonly string[] }, settings: Settings): BlockLevel {
-  const levels = [app.bundleId, ...app.within].map((bundleId) => ownLevel(bundleId, settings));
+export function blockLevel(app: { bundleId: string | null; within: readonly string[] }, settings: Settings, mode?: Mode): BlockLevel {
+  const levels = [app.bundleId, ...app.within].map((bundleId) => ownLevel(bundleId, settings, mode));
   return levels.reduce((strictest, level) => (STRICTNESS.indexOf(level) > STRICTNESS.indexOf(strictest) ? level : strictest));
 }
 
 // An app without a bundle id cannot be matched against the list, so it is not acted on.
-function ownLevel(bundleId: string | null, settings: Settings): BlockLevel {
+function ownLevel(bundleId: string | null, settings: Settings, mode?: Mode): BlockLevel {
   if (bundleId === null) return "no-input";
-  if (bundleId === PASEO_BUNDLE_ID) return "no-input";
   if (settings.extraNoView.includes(bundleId)) return "no-view";
+  if (bundleId === PASEO_BUNDLE_ID) return mode === "bypass" && !settings.extraNoInput.includes(bundleId) ? "none" : "no-input";
   const builtIn = BUILT_IN_BLOCKS.find((block) => block.bundleId === bundleId);
   if (builtIn) return builtIn.level;
   if (settings.extraNoInput.includes(bundleId)) return "no-input";

@@ -72,6 +72,7 @@ describe("the computer MCP endpoint", () => {
   let port: number;
   let clients: Client[];
   let workflows: WorkflowStore;
+  let onSettingsRead: (() => Promise<void>) | undefined;
 
   beforeEach(async () => {
     const root = tempDir("computerise-mcp-");
@@ -87,6 +88,7 @@ describe("the computer MCP endpoint", () => {
     panel = new PanelState();
     calls = new RateLimiter(120, 60_000);
     currentSettings = settingsSchema.parse({});
+    onSettingsRead = undefined;
     workflows = await WorkflowStore.open(join(root, "workflows.json"));
     computer = new ComputerMcp({
       engine: mac.engine,
@@ -102,7 +104,7 @@ describe("the computer MCP endpoint", () => {
       elements: new ElementTables(),
       audit: new AuditLog(auditPath),
       panel,
-      settings: async () => currentSettings,
+      settings: async () => { await onSettingsRead?.(); return currentSettings; },
       agentTitle: async (agentId) => `title of ${agentId}`,
       waitHeartbeatMs: 20,
       workflows,
@@ -291,8 +293,9 @@ describe("the computer MCP endpoint", () => {
       expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
     });
 
-    it("refuses directly blocked apps before background input", async () => {
+    it("refuses explicitly blocked Paseo before background input in Bypass", async () => {
       const client = await agent("agent-x", "bypass");
+      currentSettings.extraNoInput = [PASEO.bundleId];
       mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...PASEO }];
       await call(client, "read_window", { pid: PASEO.pid, window_id: 7 });
       expect(await call(client, "act_window", { pid: PASEO.pid, window_id: 7, element: 1, action: "press" })).toMatchObject({ isError: true, text: expect.stringContaining("blocked for input") });
@@ -369,13 +372,120 @@ describe("the computer MCP endpoint", () => {
     });
   });
 
-  it("still blocks directly targeted apps in Bypass", async () => {
+  it("allows a direct Paseo click in Bypass without approval", async () => {
     const client = await agent("agent-x", "bypass");
     await call(client, "screenshot");
     mac.screen.under = owner(PASEO);
-    expect(await call(client, "click")).toMatchObject({ isError: true });
+    expect(await call(client, "click")).toMatchObject({ isError: false });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toHaveLength(1);
+    expect(rows).toEqual([]);
+  });
+
+  it("allows supported background Paseo input in Bypass", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...PASEO }];
+    await call(client, "read_window", { pid: PASEO.pid, window_id: 7 });
+    expect(await call(client, "act_window", { pid: PASEO.pid, window_id: 7, element: 1, action: "press" })).toMatchObject({ isError: false });
+    expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toHaveLength(1);
+    expect(rows).toEqual([]);
+  });
+
+  it("allows Paseo typing, shortcuts and opening in Bypass without approval", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.front = PASEO;
+    await call(client, "screenshot");
+    expect(await call(client, "type", { text: "sample input" })).toMatchObject({ isError: false });
+    expect(await call(client, "key", { keys: "cmd+f" })).toMatchObject({ isError: false });
+    expect(await call(client, "open_app", { name: "Paseo" })).toMatchObject({ isError: false });
+    expect(mac.calls.filter((entry) => entry.method === "type")).toHaveLength(1);
+    expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
+    expect(mac.calls.filter((entry) => entry.method === "openApp")).toHaveLength(1);
+    expect(rows).toEqual([]);
+  });
+
+  it("keeps Paseo background actions inside the agent's allowed scope", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], ...PASEO }];
+    await workflows.setScope("agent-x", { apps: [TEXTEDIT.bundleId] });
+    expect(await call(client, "read_window", { pid: PASEO.pid, window_id: 7 })).toMatchObject({ isError: true, text: expect.stringContaining("allowed scope") });
+    expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+  });
+
+  it("still refuses Paseo input after global Stop in Bypass", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.front = PASEO;
+    await call(client, "screenshot");
+    await computer.stopAll();
+    expect(await call(client, "type", { text: "not sent" })).toMatchObject({ isError: true });
+    expect(mac.calls.filter((entry) => entry.method === "type")).toEqual([]);
+  });
+
+  it("honors explicit Paseo view blocking even in Bypass", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.front = PASEO;
+    currentSettings.extraNoView = [PASEO.bundleId];
+    expect(await call(client, "screenshot")).toMatchObject({ isError: true, text: expect.stringContaining("blocked from view") });
+    expect(mac.calls.filter((entry) => entry.method === "screenshot")).toEqual([]);
+  });
+
+  it.each(["ask", "auto"] as const)("keeps Paseo input blocked in %s mode", async (mode) => {
+    const client = await agent("agent-x", mode);
+    await call(client, "screenshot");
+    mac.screen.under = owner(PASEO);
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("blocked for input") });
     expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
     expect(rows).toEqual([]);
+  });
+
+  it("keeps explicit Paseo and unrelated built-in input blocks in Bypass", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    currentSettings.extraNoInput = [PASEO.bundleId];
+    mac.screen.under = owner(PASEO);
+    expect(await call(client, "click")).toMatchObject({ isError: true });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+  });
+
+  it("refuses Paseo input after a downgrade during the pre-action read", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    mac.screen.under = owner(PASEO);
+    mac.engine.uiSnapshot = async () => { await computer.setMode("agent-x", "auto"); return { elements: [], cut: false }; };
+    expect(await call(client, "click")).toMatchObject({ isError: true });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+  });
+
+  it("refuses Paseo input explicitly blocked during the pre-action read", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    mac.screen.under = owner(PASEO);
+    mac.engine.uiSnapshot = async () => { currentSettings.extraNoInput = [PASEO.bundleId]; return { elements: [], cut: false }; };
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("blocked for input") });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+  });
+
+  it("uses replaced settings from the final settings read before Paseo input", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    mac.screen.under = owner(PASEO);
+    mac.engine.uiSnapshot = async () => {
+      onSettingsRead = async () => { currentSettings = settingsSchema.parse({ extraNoInput: [PASEO.bundleId] }); onSettingsRead = undefined; };
+      return { elements: [], cut: false };
+    };
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("blocked for input") });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+  });
+
+  it("checks current mode after the final awaited settings read for Paseo input", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    mac.screen.under = owner(PASEO);
+    mac.engine.uiSnapshot = async () => {
+      onSettingsRead = async () => { onSettingsRead = undefined; await computer.setMode("agent-x", "auto"); };
+      return { elements: [], cut: false };
+    };
+    expect(await call(client, "click")).toMatchObject({ isError: true });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
   });
 
   it("still respects Stop in Bypass", async () => {

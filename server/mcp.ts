@@ -374,8 +374,9 @@ export class ComputerMcp {
     return next;
   }
 
-  private requireInputAllowed(apps: AppRef[], settings: Settings): void {
-    for (const app of apps) if (blockLevel(app, settings) !== "none") throw new Refusal(`${appLabel(app)} is blocked for input`);
+  private requireInputAllowed(agentId: string, apps: AppRef[], settings: Settings): void {
+    const mode = this.requireRunning(agentId);
+    for (const app of apps) if (blockLevel(app, settings, mode) !== "none") throw new Refusal(`${appLabel(app)} is blocked for input`);
   }
 
   private async appAt(point: Point): Promise<AppRef> {
@@ -430,7 +431,7 @@ export class ComputerMcp {
     const working = this.options.lease.workingApp(agentId);
     if (spec.needsWorkingApp && working === null) throw new Refusal("Take a screenshot first, so the plugin knows which app you are working in");
     const planned = await spec.target(agentId, args, working, null);
-    this.requireInputAllowed(planned.apps, settings);
+    this.requireInputAllowed(agentId, planned.apps, settings);
     const description = spec.describe(args, planned);
     const shortcut = spec.alwaysAsks?.(args) === true;
     const asks = mode === "ask" || (mode === "auto" && shortcut);
@@ -474,10 +475,12 @@ export class ComputerMcp {
         await this.stopAll();
         throw new Refusal("The pointer is in the top-left corner, so computer use is now stopped; the user can resume it from the Computer panel");
       }
-      this.requireInputAllowed(actual.apps, executionSettings);
+      this.requireInputAllowed(agentId, actual.apps, executionSettings);
       const max = this.options.elements.get(agentId)?.max ?? SNAPSHOT_ELEMENTS;
       const before = spec.background ? null : actual.live && actual.element ? { pid: actual.element.pid, elements: actual.live.elements } : await this.controlsBefore(executionStatus, executionSettings, max);
       // The read above can take seconds, so everything is checked again right before the input.
+      const finalSettings = await this.options.settings();
+      this.requireInputAllowed(agentId, actual.apps, finalSettings);
       this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
       if (!spec.background && this.options.workflows?.scope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
       if (actual.background) this.requireWindowScope(agentId, actual.background.window);
@@ -870,7 +873,7 @@ export class ComputerMcp {
       if (planned?.element) {
         expected = planned.element;
         // The user may have blocked the app while the action waited; a blocked app is never read.
-        this.requireInputAllowed([expected.app], await this.options.settings());
+        this.requireInputAllowed(agentId, [expected.app], await this.options.settings());
         if ((await engine.status()).front?.pid !== expected.pid) throw new Refusal(`${expected.app.name} is no longer in front; call ui_snapshot again`);
         liveRead = await engine.uiSnapshot(expected.pid, expected.max);
         const live = matchLive(expected, liveRead);
