@@ -23,7 +23,7 @@ vi.mock("react", async (original) => ({ ...await original<object>(),
 vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable" }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({ ScrollView: "ScrollView" }));
 
-type Node = ReactElement<{ children?: unknown; accessibilityLabel?: string; disabled?: boolean; onPress?: () => void; style?: Record<string, unknown> }>;
+type Node = ReactElement<{ children?: unknown; accessibilityLabel?: string; accessibilityState?: { disabled?: boolean; busy?: boolean }; disabled?: boolean; onPress?: () => void; style?: Record<string, unknown> | ((state: { pressed: boolean }) => Record<string, unknown>) }>;
 function nodes(value: unknown): Node[] {
   if (Array.isArray(value)) return value.flatMap(nodes);
   if (!value || typeof value !== "object" || !("props" in value)) return [];
@@ -36,7 +36,10 @@ function text(value: unknown): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
-const props = (compact: boolean) => ({ theme: { colors: { surface0: "black", surface2: "gray", foreground: "white", foregroundMuted: "silver", statusDanger: "red" } }, layout: { compact }, close: vi.fn() }) as unknown as PluginButtonContentProps;
+function style(node: Node | undefined): Record<string, unknown> | undefined {
+  return typeof node?.props.style === "function" ? node.props.style({ pressed: false }) : node?.props.style;
+}
+const props = (compact: boolean) => ({ theme: { colors: { surface0: "black", surface2: "gray", foreground: "white", foregroundMuted: "silver", statusDanger: "red", statusWarning: "orange", border: "gray", accent: "green", accentForeground: "black" } }, layout: { compact }, close: vi.fn() }) as unknown as PluginButtonContentProps;
 const snapshot = { workspaceId: "ws-1", revision: 1, mode: "bypass" as const, chats: [{ id: "chat-a", title: "Current task", current: "ask" as const }, { id: "chat-b", title: "Unequipped", current: null }] };
 function render(controller: ModeReviewController, compact = false) {
   hooks.cursor = 0;
@@ -91,10 +94,40 @@ describe("the native workspace permission review", () => {
     render(controller, true);
     await flush();
     const tree = render(controller, true);
-    expect(tree.props.style).toMatchObject({ flex: 1, minHeight: 0, width: "100%" });
+    expect(tree.props.style).toMatchObject({ height: 440, flexShrink: 1, minHeight: 0, width: "100%", maxWidth: "100%" });
     expect(nodes(tree).find((node) => node.type === "ScrollView")?.props.style).toEqual({ flex: 1, minHeight: 0 });
     expect(nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats")?.props.disabled).toBe(false);
-    expect(nodes(tree).some((node) => node.props.style?.padding === 14)).toBe(true);
+    expect(nodes(tree).some((node) => style(node)?.padding === 14)).toBe(true);
+  });
+
+  it("bounds the desktop review independently of the host canvas", async () => {
+    const controller = { preview: async () => snapshot, apply: vi.fn(async () => "Acknowledged") };
+    render(controller);
+    await flush();
+    const tree = render(controller);
+    expect(tree.props.style).toMatchObject({ width: 420, maxWidth: "100%", height: 440, maxHeight: "100%", alignSelf: "center", overflow: "hidden" });
+  });
+
+  it("gives confirmation the only accent fill and keeps secondary actions together", async () => {
+    const controller = { preview: async () => snapshot, apply: vi.fn(async () => "Acknowledged") };
+    render(controller);
+    await flush();
+    const tree = render(controller);
+    expect(style(nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats"))?.backgroundColor).toBe("green");
+    expect(nodes(tree).filter((node) => style(node)?.backgroundColor === "green")).toHaveLength(1);
+    expect(nodes(tree).find((node) => style(node)?.justifyContent === "space-between")?.props.children).toHaveLength(2);
+    expect(nodes(tree).find((node) => style(node)?.justifyContent === "space-between")?.props.style).toMatchObject({ flexDirection: "row", flexWrap: "wrap" });
+  });
+
+  it("keeps the displayed confirmation disabled and announces busy while applying", async () => {
+    const controller = { preview: async () => snapshot, apply: vi.fn(() => new Promise<string>(() => {})) };
+    render(controller);
+    await flush();
+    nodes(render(controller)).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats")?.props.onPress?.();
+    const pending = render(controller);
+    expect(nodes(pending).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats")?.props.accessibilityState).toEqual({ disabled: true, busy: true });
+    expect(nodes(pending).find((node) => node.props.accessibilityLabel === "Refresh review")?.props.disabled).toBe(true);
+    expect(nodes(pending).find((node) => node.props.accessibilityLabel === "Close")?.props.disabled).toBe(false);
   });
 
   it("removes stale confirmation after refusal and requires an explicit refreshed review", async () => {

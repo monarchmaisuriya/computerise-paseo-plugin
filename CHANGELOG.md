@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.1 - 2026-12-09
+
+- Bound the workspace permission review to a readable desktop width and height, including when opened from a submenu. Compact layouts fit their available width.
+- Keep confirmation and secondary actions visible while the coverage list scrolls. Distinguish the confirmation action and Bypass warning without changing permission behavior or hiding exact chat IDs.
+
 ## 0.14.0 - 2026-12-09
 
 - Review exact workspace chat coverage, current and proposed modes, and exclusions before applying a bulk permission change. Preview makes no mode change.
