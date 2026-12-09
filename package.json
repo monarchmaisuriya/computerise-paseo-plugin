@@ -1,7 +1,7 @@
 {
   "name": "computerise",
   "private": true,
-  "version": "0.13.1",
+  "version": "0.13.2",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -22,7 +22,7 @@
     "test:background-live": "COMPUTERISE_BACKGROUND_LIVE=1 vitest run server/background.live.test.ts"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.19.1",
+    "@getpaseo/plugin": "0.20.2",
     "@tanstack/react-query": "^5.104.5",
     "@types/node": "^22.20.5",
     "@types/react": "~19.2.0",
