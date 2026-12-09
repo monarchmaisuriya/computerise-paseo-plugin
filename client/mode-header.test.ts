@@ -8,16 +8,28 @@ type Observer = { snapshot(page: unknown): void; update(message: unknown): void 
 type Chat = { id: string; workspaceId: string; title: string };
 type Item = { title: string; icon?: string; behavior: { onPress(): Promise<void> } };
 type Header = { workspaceId: string; button: Record<string, unknown>; updates: Record<string, unknown>[]; removed: boolean };
+type Page = { entries: { agent: Chat }[]; pageInfo: { nextCursor: string | null } };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
 
 // A stand-in for the Paseo client: the status RPC answers from modes, header buttons record their updates.
 // It has no addComposerPill, so a composer pill would fail the test.
 function fakeClient(modes: Record<string, Mode>) {
   const headers: Header[] = [];
-  const state = { failing: false, failSet: new Set<string>(), observer: null as Observer | null, listOptions: null as unknown, pending: [] as { requestId: string; agentId: string; action: string }[] };
+  const state = { failing: false, failSet: new Set<string>(), observer: null as Observer | null, listOptions: null as unknown, setup: Promise.resolve(), statusRead: null as Promise<void> | null, releases: 0, pending: [] as { requestId: string; agentId: string; action: string }[] };
+  const pages = new Map<string, Promise<Page>>();
   const client = {
     rpc: async (contract: unknown, input: { agentId: string; mode: Mode }) => {
       if (state.failing) throw new Error("Transport not connected");
-      if (contract === panelStatusRpc) return { modes: { ...modes }, pending: state.pending };
+      if (contract === panelStatusRpc) {
+        if (state.statusRead) await state.statusRead;
+        return { modes: { ...modes }, pending: state.pending };
+      }
       if (state.failSet.has(input.agentId)) throw new Error("agent closed");
       modes[input.agentId] = input.mode;
       return { mode: input.mode };
@@ -29,15 +41,21 @@ function fakeClient(modes: Record<string, Mode>) {
     },
     paseo: {
       agents: {
-        list: async (options: unknown) => {
+        list: async (options: { subscribe?: object; page?: { cursor?: string } }) => {
+          if (!options.subscribe) {
+            const page = pages.get(options.page?.cursor ?? "");
+            if (!page) throw new Error("Unexpected agent page");
+            return page;
+          }
           state.listOptions = options;
+          await state.setup;
           return {
           subscription: {
             subscribe: (observer: Observer) => {
               state.observer = observer;
               return () => undefined;
             },
-            release: async () => undefined,
+            release: async () => { state.releases += 1; },
           },
         };
         },
@@ -46,7 +64,7 @@ function fakeClient(modes: Record<string, Mode>) {
   } as unknown as PluginClientContext;
   const upsert = (chat: Chat) => state.observer?.update({ type: "agent_update", payload: { kind: "upsert", agent: chat } });
   const removeChat = (agentId: string) => state.observer?.update({ type: "agent_update", payload: { kind: "remove", agentId } });
-  return { client, headers, state, modes, upsert, removeChat };
+  return { client, headers, state, modes, pages, upsert, removeChat };
 }
 
 const settle = async () => {
@@ -68,7 +86,7 @@ async function started(modes: Record<string, Mode>, chats: Chat[]) {
   const notified: string[][] = [];
   dispose = contributeModeHeader(fake.client, new ApprovalNotices((title, body) => notified.push([title, body])));
   await settle();
-  fake.state.observer?.snapshot({ entries: chats.map((agent) => ({ agent })) });
+  fake.state.observer?.snapshot({ entries: chats.map((agent) => ({ agent })), pageInfo: { nextCursor: null } });
   await settle();
   return { ...fake, notified };
 }
@@ -77,6 +95,148 @@ const items = (header: Header) => (header.button.behavior as { items: Item[] }).
 const live = (fake: { headers: Header[] }) => fake.headers.filter((header) => !header.removed);
 
 describe("the workspace header mode button", () => {
+  it("includes a newly observed equipped chat when a retained action runs before redraw", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "ask" }, [slack]);
+    const off = items(live(fake)[0])[0].behavior.onPress;
+    fake.upsert(notes);
+    await off();
+    expect(fake.modes).toEqual({ "agent-1": "off", "agent-2": "off" });
+  });
+
+  it("excludes a moved chat when a retained workspace action runs before redraw", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "ask" }, [slack, notes]);
+    const off = items(live(fake)[0])[0].behavior.onPress;
+    fake.upsert({ ...notes, workspaceId: "ws-2" });
+    await off();
+    expect(fake.modes).toEqual({ "agent-1": "off", "agent-2": "ask" });
+  });
+
+  it("uses completed reconnect membership when an old action runs before redraw", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "ask" }, [slack]);
+    const off = items(live(fake)[0])[0].behavior.onPress;
+    fake.state.observer?.snapshot({ entries: [{ agent: notes }], pageInfo: { nextCursor: null } });
+    await off();
+    expect(fake.modes).toEqual({ "agent-1": "ask", "agent-2": "off" });
+  });
+
+  it("rejects an action if membership changes while its status read is pending", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "ask" }, [slack]);
+    const status = deferred<void>();
+    fake.state.statusRead = status.promise;
+    const action = items(live(fake)[0])[0].behavior.onPress();
+    const rejected = expect(action).rejects.toThrow("workspace chat list changed");
+    fake.upsert(notes);
+    status.resolve();
+    await rejected;
+    expect(fake.modes).toEqual({ "agent-1": "ask", "agent-2": "ask" });
+  });
+
+  it("rejects a retained action when its workspace has no equipped chats", async () => {
+    const fake = await started({ "agent-1": "ask" }, [slack]);
+    const off = items(live(fake)[0])[0].behavior.onPress;
+    fake.removeChat(slack.id);
+    await expect(off()).rejects.toThrow("no chats with computer tools");
+    expect(fake.modes).toEqual({ "agent-1": "ask" });
+  });
+
+  it("sets every workspace chat including a chat on the second directory page", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "off", "agent-3": "off" }, []);
+    fake.pages.set("second", Promise.resolve({ entries: [{ agent: notes }, { agent: other }], pageInfo: { nextCursor: null } }));
+    fake.state.observer?.snapshot({ entries: [{ agent: slack }], pageInfo: { nextCursor: "second" } });
+    await settle();
+    expect(live(fake)[0].button.title).toBe("Computer-use mode for all 2 chats in this workspace");
+    await items(live(fake)[0])[2].behavior.onPress();
+    expect(fake.modes).toEqual({ "agent-1": "auto", "agent-2": "auto", "agent-3": "off" });
+  });
+
+  it("keeps live workspace changes and removals ahead of stale bootstrap pages", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "off", "agent-3": "off" }, []);
+    const page = deferred<Page>();
+    fake.pages.set("second", page.promise);
+    fake.state.observer?.snapshot({ entries: [{ agent: slack }], pageInfo: { nextCursor: "second" } });
+    fake.removeChat(slack.id);
+    fake.upsert({ ...notes, workspaceId: "ws-2" });
+    await settle();
+    expect(live(fake)).toEqual([]);
+    page.resolve({ entries: [{ agent: slack }, { agent: notes }, { agent: other }], pageInfo: { nextCursor: null } });
+    await settle();
+    expect(live(fake)).toHaveLength(1);
+    expect(live(fake)[0]).toMatchObject({ workspaceId: "ws-2", button: { title: "Computer-use mode for all 2 chats in this workspace" } });
+    await items(live(fake)[0])[2].behavior.onPress();
+    expect(fake.modes).toEqual({ "agent-1": "ask", "agent-2": "auto", "agent-3": "auto" });
+  });
+
+  it("reloads all pages on reconnect and rejects old controls until membership is complete", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "off" }, [slack]);
+    const oldAction = items(live(fake)[0])[2].behavior.onPress;
+    const page = deferred<Page>();
+    fake.pages.set("reconnected", page.promise);
+    fake.state.observer?.snapshot({ entries: [{ agent: slack }], pageInfo: { nextCursor: "reconnected" } });
+    expect(live(fake)).toEqual([]);
+    await expect(oldAction()).rejects.toThrow("workspace chat list is not ready");
+    page.resolve({ entries: [{ agent: notes }], pageInfo: { nextCursor: null } });
+    await settle();
+    await items(live(fake)[0])[2].behavior.onPress();
+    expect(fake.modes).toEqual({ "agent-1": "auto", "agent-2": "auto" });
+  });
+
+  it("ignores pages from an older snapshot after a newer snapshot completes", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "off", "agent-3": "off" }, []);
+    const oldPage = deferred<Page>();
+    fake.pages.set("old", oldPage.promise);
+    fake.pages.set("new", Promise.resolve({ entries: [{ agent: other }], pageInfo: { nextCursor: null } }));
+    fake.state.observer?.snapshot({ entries: [{ agent: slack }], pageInfo: { nextCursor: "old" } });
+    fake.state.observer?.snapshot({ entries: [{ agent: notes }], pageInfo: { nextCursor: "new" } });
+    await settle();
+    oldPage.resolve({ entries: [{ agent: slack }], pageInfo: { nextCursor: null } });
+    await settle();
+    expect(live(fake)).toHaveLength(2);
+    expect(live(fake)[0]).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer off" } });
+    await items(live(fake)[0])[2].behavior.onPress();
+    expect(fake.modes).toEqual({ "agent-1": "ask", "agent-2": "auto", "agent-3": "off" });
+  });
+
+  it("withholds partial controls after a page fails and recovers on the next snapshot", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fake = await started({ "agent-1": "ask", "agent-2": "off" }, [slack]);
+    const page = deferred<Page>();
+    fake.pages.set("failed", page.promise);
+    fake.state.observer?.snapshot({ entries: [{ agent: slack }], pageInfo: { nextCursor: "failed" } });
+    page.reject(new Error("Directory unavailable"));
+    await settle();
+    fake.upsert(notes);
+    await settle();
+    expect(live(fake)).toEqual([]);
+    expect(error).toHaveBeenCalledWith("Computerise could not load all workspace chats", expect.objectContaining({ message: "Directory unavailable" }));
+    fake.state.observer?.snapshot({ entries: [{ agent: slack }, { agent: notes }], pageInfo: { nextCursor: null } });
+    await settle();
+    expect(live(fake)[0].button.title).toBe("Computer-use mode for all 2 chats in this workspace");
+  });
+
+  it("does not recreate controls when a bootstrap page resolves after disposal", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "off" }, []);
+    const page = deferred<Page>();
+    fake.pages.set("late", page.promise);
+    fake.state.observer?.snapshot({ entries: [{ agent: slack }], pageInfo: { nextCursor: "late" } });
+    dispose?.();
+    page.resolve({ entries: [{ agent: notes }], pageInfo: { nextCursor: null } });
+    await settle();
+    expect(fake.headers).toEqual([]);
+  });
+
+  it("releases a subscription that finishes setup after disposal without attaching an observer", async () => {
+    const fake = fakeClient({ "agent-1": "ask" });
+    const setup = deferred<void>();
+    fake.state.setup = setup.promise;
+    dispose = contributeModeHeader(fake.client, new ApprovalNotices(() => undefined));
+    dispose();
+    setup.resolve();
+    await settle();
+    expect(fake.state.observer).toBeNull();
+    expect(fake.state.releases).toBe(1);
+    expect(fake.headers).toEqual([]);
+  });
+
   it("selects Bypass explicitly and labels the workspace accordingly", async () => {
     const fake = await started({ "agent-1": "ask" }, [slack]);
     await items(fake.headers[0])[3].behavior.onPress();
