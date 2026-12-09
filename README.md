@@ -1,12 +1,12 @@
 <img src="computerise.png" width="160" alt="Computerise logo">
 
-Version 0.9.0 adds explicit Bypass approvals, clearer permission and readiness controls, process-aware pointer checks, and a keyboard receiver check before each character. Requires Paseo 0.19.1 or later.
+Version 0.9.0 adds explicit Bypass approvals, clearer permission and readiness controls, process-aware pointer checks, and a keyboard receiver check before each character. Requires Paseo 0.20.2 or later.
 
 # Computerise
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.13.1**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.13.2**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -34,7 +34,7 @@ Plugins' helper workers, which run in Paseo's `plugin-data/<plugin>/workers` fol
 ## Requirements
 
 - macOS
-- Paseo 0.19.1 or later
+- Paseo 0.20.2 or later on the daemon and app
 - **Accessibility** permission for Paseo
 - **Screen & System Audio Recording** permission for Paseo
 
