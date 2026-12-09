@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as jsonFile from "./json-file";
 import { computerSettings, settingsSchema } from "../shared/contracts";
 import { blockLevel, ControlStore, Failsafe, Lease, LeaseHeldError, RateLimiter } from "./policy";
 import { tempDir } from "./test-temp-dir";
@@ -331,5 +332,120 @@ describe("modes and the global stop", () => {
     expect(control.mode("agent-x")).toBe("off");
     await expect(control.setStopped(true)).rejects.toThrow();
     expect(control.stopped()).toBe(true);
+  });
+
+  it("rejects reviewed modes when a safer writer arrives during membership validation", async () => {
+    const control = await ControlStore.open(join(tempDir("computerise-review-"), "control.json"));
+    await control.setMode("agent-x", "auto");
+    const batch = control.setReviewedModes([{ id: "agent-x", current: "auto" }], "bypass", async () => {
+      void control.setMode("agent-x", "off");
+      return [{ id: "agent-x", current: control.mode("agent-x") }];
+    }, () => undefined);
+    await expect(batch).rejects.toThrow("changed");
+    expect(control.mode("agent-x")).toBe("off");
+  });
+
+  it("admits only one of two reviews of the same current modes", async () => {
+    const control = await ControlStore.open(join(tempDir("computerise-review-race-"), "control.json"));
+    const expected = [{ id: "agent-x", current: "ask" as const }];
+    const membership = async () => [{ id: "agent-x", current: control.mode("agent-x") }];
+    const first = control.setReviewedModes(expected, "auto", membership, () => undefined);
+    const second = control.setReviewedModes(expected, "bypass", membership, () => undefined);
+    await expect(first).resolves.toEqual([{ agentId: "agent-x", mode: "auto", outcome: "acknowledged" }]);
+    await expect(second).rejects.toThrow("changed");
+    expect(control.mode("agent-x")).toBe("auto");
+  });
+
+  it("rejects removed members and newly equipped excluded members before any mutation", async () => {
+    const control = await ControlStore.open(join(tempDir("computerise-review-member-"), "control.json"));
+    const revoke = vi.fn();
+    await expect(control.setReviewedModes([{ id: "agent-x", current: "ask" }], "auto", async () => [], revoke)).rejects.toThrow("changed");
+    await expect(control.setReviewedModes([{ id: "agent-x", current: null }], "auto", async () => [{ id: "agent-x", current: "ask" }], revoke)).rejects.toThrow("changed");
+    expect(control.mode("agent-x")).toBe("ask");
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it("reports unconfirmed persistence while retaining safer in-memory modes", async () => {
+    const path = join(tempDir("computerise-review-fail-"), "control.json");
+    const control = await ControlStore.open(path);
+    await control.setMode("agent-x", "auto");
+    await rm(path);
+    await mkdir(path);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(control.setReviewedModes([{ id: "agent-x", current: "auto" }, { id: "agent-y", current: "ask" }], "ask", async () => [{ id: "agent-x", current: "auto" }, { id: "agent-y", current: "ask" }], () => undefined)).resolves.toEqual([
+        { agentId: "agent-x", mode: "ask", outcome: "unconfirmed" }, { agentId: "agent-y", mode: "ask", outcome: "unconfirmed" },
+      ]);
+      expect(control.mode("agent-x")).toBe("ask");
+      expect(error).toHaveBeenCalledOnce();
+    } finally { error.mockRestore(); }
+  });
+
+  it("keeps concurrent Off immediate during a reviewed increase and never resurrects it", async () => {
+    const path = join(tempDir("computerise-review-preempt-"), "control.json");
+    const control = await ControlStore.open(path);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const writing = new Promise<void>((resolve) => { entered = resolve; });
+    const realWrite = jsonFile.writeJsonFile;
+    const write = vi.spyOn(jsonFile, "writeJsonFile").mockImplementationOnce(async (target, value) => { entered(); await gate; await realWrite(target, value); });
+    try {
+      const batch = control.setReviewedModes([{ id: "agent-x", current: "ask" }], "auto", async () => [{ id: "agent-x", current: "ask" }], () => undefined);
+      await writing;
+      const off = control.setMode("agent-x", "off");
+      expect(control.mode("agent-x")).toBe("off");
+      release();
+      await expect(batch).resolves.toEqual([{ agentId: "agent-x", mode: "off", outcome: "superseded" }]);
+      await off;
+      expect(control.mode("agent-x")).toBe("off");
+      expect((await ControlStore.open(path)).mode("agent-x")).toBe("off");
+    } finally { release(); write.mockRestore(); }
+  });
+
+  it("keeps Global Stop immediate during a reviewed increase without publishing the increase", async () => {
+    const path = join(tempDir("computerise-review-stop-"), "control.json");
+    const control = await ControlStore.open(path);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const writing = new Promise<void>((resolve) => { entered = resolve; });
+    const realWrite = jsonFile.writeJsonFile;
+    const write = vi.spyOn(jsonFile, "writeJsonFile").mockImplementationOnce(async (target, value) => { entered(); await gate; await realWrite(target, value); });
+    try {
+      const batch = control.setReviewedModes([{ id: "agent-x", current: "ask" }], "bypass", async () => [{ id: "agent-x", current: "ask" }], () => undefined);
+      await writing;
+      const stop = control.setStopped(true);
+      expect(control.stopped()).toBe(true);
+      release();
+      await expect(batch).resolves.toEqual([{ agentId: "agent-x", mode: "ask", outcome: "superseded" }]);
+      await stop;
+      expect((await ControlStore.open(path)).stopped()).toBe(true);
+      expect(control.mode("agent-x")).toBe("ask");
+    } finally { release(); write.mockRestore(); }
+  });
+
+  it("rejects a review when Stop arrives during membership validation and keeps reopened modes equal", async () => {
+    const path = join(tempDir("computerise-review-membership-stop-"), "control.json");
+    const control = await ControlStore.open(path);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reading = new Promise<void>((resolve) => { entered = resolve; });
+    const batch = control.setReviewedModes([{ id: "agent-x", current: "ask" }], "auto", async () => {
+      entered();
+      await gate;
+      return [{ id: "agent-x", current: "ask" }];
+    }, () => undefined).then(() => "acknowledged", (error: Error) => error.message);
+    await reading;
+    const stop = control.setStopped(true);
+    expect(control.stopped()).toBe(true);
+    release();
+    const [outcome] = await Promise.all([batch, stop]);
+    const reopened = await ControlStore.open(path);
+    expect(control.mode("agent-x")).toBe(reopened.mode("agent-x"));
+    expect(control.mode("agent-x")).toBe("ask");
+    expect(reopened.stopped()).toBe(true);
+    expect(outcome).toBe("Workspace chats or modes changed; refresh and review again. No changes were sent");
   });
 });

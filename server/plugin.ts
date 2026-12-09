@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { z } from "zod";
-import { answerApprovalRpc, APPROVAL_ROW_KIND, APPROVAL_TIMEOUT_SECONDS, computerSettings, type healthSchema, panelHealthRpc, panelScreenshotRpc, panelStatusRpc, permissionActionRpc, type Settings, setModeRpc, setStopRpc, statusRpc } from "../shared/contracts";
+import { answerApprovalRpc, APPROVAL_ROW_KIND, APPROVAL_TIMEOUT_SECONDS, computerSettings, type healthSchema, panelHealthRpc, panelScreenshotRpc, panelStatusRpc, permissionActionRpc, type Settings, setModeRpc, setReviewedModesRpc, setStopRpc, statusRpc } from "../shared/contracts";
 import { Approvals, ApprovalScopes } from "./approvals";
 import { AuditLog } from "./audit";
 import { ElementTables } from "./elements";
@@ -320,6 +320,27 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     await computer.setMode(agentId, mode);
     (await requireRuntime()).panel.clearImage();
     return { mode };
+  });
+
+  server.handle(setReviewedModesRpc, async ({ workspaceId, mode, chats }, { paseo: api }) => {
+    remember(api);
+    const { computer, control, seats, panel } = await requireRuntime();
+    const results = await computer.setReviewedModes(chats, mode, async () => {
+      const members = new Set<string>();
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await api.agents.list({ includeBackground: true, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+        for (const { agent } of page.entries) if (agent.workspaceId === workspaceId) members.add(agent.id);
+        cursor = page.pageInfo.nextCursor ?? undefined;
+        if (cursor && seen.has(cursor)) throw new Error("The workspace chat list repeated a page; refresh and review again");
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+      const equipped = new Set(seats.agents());
+      return [...members].map((id) => ({ id, current: equipped.has(id) ? control.mode(id) : null }));
+    });
+    panel.clearImage();
+    return { results };
   });
 
   server.handle(workflowManageRpc, async (input, { paseo: api }) => {
