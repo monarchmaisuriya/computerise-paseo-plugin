@@ -11,23 +11,37 @@ const title = (count: number) => (count === 1 ? "Computer-use mode for this work
 const sharedMode = (modes: readonly Mode[]): Mode | null => (modes.every((mode) => mode === modes[0]) ? modes[0] : null);
 
 // shown is the chat count and shared mode the button was last drawn for.
-type Shown = { registration: PluginButtonRegistration; chatIds: string[]; shown: string };
+type Shown = { registration: PluginButtonRegistration; shown: string };
+type Chat = { id: string; workspaceId: string; title: string };
 
 // Paseo gives a header button its workspace but not the chat in front, so the header sets the mode
 // of every chat in the workspace that has the computer tools. One 2-second poll keeps each
 // workspace's button current and raises a notice for each approval waiting on the user.
 export function contributeModeHeader(client: PluginClientContext, notices: ApprovalNotices) {
   const buttons = new Map<string, Shown>();
-  const chats = new Map<string, { id: string; workspaceId: string; title: string }>();
+  const chats = new Map<string, Chat>();
   const lifetime = new AbortController();
   let disposed = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let removeObserver: (() => void) | undefined;
   let releaseSubscription: (() => Promise<void>) | undefined;
   let failing = false;
+  let membershipReady = false;
+  let revision = 0;
+  let bootstrap: { controller: AbortController; updates: Map<string, Chat | null> } | undefined;
+
+  const clearButtons = () => {
+    for (const shown of buttons.values()) shown.registration.remove();
+    buttons.clear();
+  };
 
   const setAll = (workspaceId: string, mode: Mode) => async () => {
-    const chatIds = buttons.get(workspaceId)?.chatIds ?? [];
+    if (disposed || !membershipReady) throw new Error("The workspace chat list is not ready; wait for it to finish loading");
+    const currentRevision = revision;
+    const status = await client.rpc(panelStatusRpc, {});
+    if (disposed || !membershipReady || currentRevision !== revision) throw new Error("The workspace chat list changed; choose the mode again");
+    const chatIds = [...chats.values()].filter((chat) => chat.workspaceId === workspaceId && Object.hasOwn(status.modes, chat.id)).map((chat) => chat.id);
+    if (!chatIds.length) throw new Error("This workspace has no chats with computer tools; refresh the workspace controls");
     const results = await Promise.allSettled(chatIds.map((agentId) => client.rpc(setModeRpc, { agentId, mode })));
     refreshNow();
     const failed = results.filter((result) => result.status === "rejected").length;
@@ -47,9 +61,10 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
   });
 
   const refresh = async () => {
-    if (disposed) return;
+    if (disposed || !membershipReady) return;
+    const currentRevision = revision;
     const status = await client.rpc(panelStatusRpc, {});
-    if (disposed) return;
+    if (disposed || !membershipReady || currentRevision !== revision) return;
     const workspaces = new Map<string, { chatIds: string[]; modes: Mode[] }>();
     for (const chat of chats.values()) {
       if (!Object.hasOwn(status.modes, chat.id)) continue;
@@ -74,14 +89,13 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
       const drawn = `${chatIds.length}:${shared ?? "mixed"}`;
       const existing = buttons.get(workspaceId);
       if (!existing) {
-        buttons.set(workspaceId, { registration: client.addHeaderButton({ id: "computer-mode", workspaceId, button }), chatIds, shown: drawn });
+        buttons.set(workspaceId, { registration: client.addHeaderButton({ id: "computer-mode", workspaceId, button }), shown: drawn });
         continue;
       }
       // Paseo closes an open menu on any update that carries a behavior. Everything the button
       // shows follows from the chat count and the shared mode, so it is resent only when one of
       // them changes, which happens right after a pick, when the menu has closed anyway.
       if (existing.shown !== drawn) existing.registration.update({ title: button.title, label: button.label, behavior: button.behavior });
-      existing.chatIds = chatIds;
       existing.shown = drawn;
     }
     notices.update(status.pending, (agentId) => chats.get(agentId)?.title ?? agentId);
@@ -98,19 +112,57 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
       },
     );
   }
-  void client.paseo.agents.list({ subscribe: {}, includeBackground: true, page: { limit: 200 }, signal: lifetime.signal }).then(({ subscription }) => {
+  void client.paseo.agents.list({ subscribe: {}, includeBackground: true, page: { limit: 200 }, signal: lifetime.signal }).then(async ({ subscription }) => {
+    if (disposed) {
+      await subscription.release();
+      return;
+    }
     releaseSubscription = () => subscription.release();
     removeObserver = subscription.subscribe({
-      snapshot({ entries }) {
-        chats.clear();
-        for (const { agent } of entries) if (agent.workspaceId) chats.set(agent.id, { id: agent.id, workspaceId: agent.workspaceId, title: agent.title ?? agent.id });
-        refreshNow();
+      snapshot({ entries, pageInfo }) {
+        bootstrap?.controller.abort();
+        const loading = { controller: new AbortController(), updates: new Map<string, Chat | null>() };
+        bootstrap = loading;
+        membershipReady = false;
+        revision += 1;
+        clearButtons();
+        const loaded = new Map<string, Chat>();
+        for (const { agent } of entries) if (agent.workspaceId) loaded.set(agent.id, { id: agent.id, workspaceId: agent.workspaceId, title: agent.title ?? agent.id });
+        // Live changes win over pages read while this snapshot is being completed.
+        void (async () => {
+          let cursor = pageInfo.nextCursor;
+          const seen = new Set<string>();
+          while (cursor) {
+            if (seen.has(cursor)) throw new Error("The agent list repeated a page; refresh to try again");
+            seen.add(cursor);
+            const page = await client.paseo.agents.list({ includeBackground: true, page: { limit: 200, cursor }, signal: loading.controller.signal });
+            if (disposed || bootstrap !== loading) return;
+            for (const { agent } of page.entries) if (agent.workspaceId) loaded.set(agent.id, { id: agent.id, workspaceId: agent.workspaceId, title: agent.title ?? agent.id });
+            cursor = page.pageInfo.nextCursor;
+          }
+          if (disposed || bootstrap !== loading) return;
+          for (const [id, chat] of loading.updates) {
+            if (chat) loaded.set(id, chat);
+            else loaded.delete(id);
+          }
+          chats.clear();
+          for (const [id, chat] of loaded) chats.set(id, chat);
+          bootstrap = undefined;
+          membershipReady = true;
+          refreshNow();
+        })().catch((error: unknown) => {
+          if (!disposed && bootstrap === loading) console.error("Computerise could not load all workspace chats", error);
+        });
       },
       update(message) {
         if (message.type !== "agent_update") return;
         const update = message.payload;
-        if (update.kind === "upsert" && update.agent.workspaceId) chats.set(update.agent.id, { id: update.agent.id, workspaceId: update.agent.workspaceId, title: update.agent.title ?? update.agent.id });
-        else if (update.kind === "remove") chats.delete(update.agentId);
+        const id = update.kind === "upsert" ? update.agent.id : update.agentId;
+        const chat = update.kind === "upsert" && update.agent.workspaceId ? { id, workspaceId: update.agent.workspaceId, title: update.agent.title ?? id } : null;
+        revision += 1;
+        if (bootstrap) bootstrap.updates.set(id, chat);
+        else if (chat) chats.set(id, chat);
+        else chats.delete(id);
         refreshNow();
       },
     });
@@ -120,11 +172,11 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
   return () => {
     disposed = true;
     lifetime.abort();
+    bootstrap?.controller.abort();
     if (timer) clearInterval(timer);
     removeObserver?.();
     void releaseSubscription?.().catch(() => undefined);
-    for (const shown of buttons.values()) shown.registration.remove();
-    buttons.clear();
+    clearButtons();
     chats.clear();
   };
 }
