@@ -32,8 +32,12 @@ function fakeServer(values: Settings) {
   } as unknown as PluginServerContext;
   const respondToPermission = vi.fn(async (_input: { requestId: string }) => undefined);
   const appended: Row[] = [];
+  const directory = new Map<string, { id: string; workspaceId: string; title: string | null }>();
+  const pages = new Map<string, { entries: { agent: { id: string; workspaceId: string; title: string | null } }[]; pageInfo: { nextCursor: string | null } }>();
+  const list = vi.fn(async (options: { page?: { cursor?: string } }) => pages.get(options.page?.cursor ?? "") ?? { entries: [...directory.values()].map((agent) => ({ agent })), pageInfo: { nextCursor: null } });
   const paseo = {
     agents: {
+      list,
       ref: (agentId: string) => ({
         respondToPermission,
         refresh: async () => null,
@@ -47,6 +51,9 @@ function fakeServer(values: Settings) {
   return {
     server,
     settings,
+    directory,
+    pages,
+    list,
     appended,
     respondToPermission,
     create: (config: Record<string, unknown>, env?: Record<string, string>) =>
@@ -94,6 +101,7 @@ describe("computerise server entry", () => {
   async function createAgent(fake: ReturnType<typeof start>, agentId: string, config: Record<string, unknown> = { provider: "claude", cwd: "/tmp" }, labels: Record<string, string> | null = {}) {
     const created = await fake.create(config);
     await fake.sessionOpen(agentId, "create", created.env ?? {}, labels);
+    fake.directory.set(agentId, { id: agentId, workspaceId: "ws-1", title: null });
     return created;
   }
 
@@ -110,6 +118,38 @@ describe("computerise server entry", () => {
     const result = await client.callTool({ name, arguments: args });
     return { text: (result.content as { text?: string }[]).flatMap((part) => (part.text ? [part.text] : [])).join("\n"), isError: result.isError === true };
   }
+
+  it("applies reviewed exact coverage across every server directory page without equipping excluded chats", async () => {
+    const fake = start();
+    await createAgent(fake, "agent-x");
+    await createAgent(fake, "agent-y");
+    fake.pages.set("", { entries: [{ agent: { id: "agent-x", workspaceId: "ws-1", title: null } }], pageInfo: { nextCursor: "second" } });
+    fake.pages.set("second", { entries: [{ agent: { id: "agent-y", workspaceId: "ws-1", title: null } }, { agent: { id: "excluded", workspaceId: "ws-1", title: null } }], pageInfo: { nextCursor: null } });
+    await expect(fake.call("computer.modes.reviewed.set", { workspaceId: "ws-1", mode: "auto", chats: [{ id: "agent-x", current: "ask" }, { id: "agent-y", current: "ask" }, { id: "excluded", current: null }] })).resolves.toEqual({ results: [{ agentId: "agent-x", mode: "auto", outcome: "acknowledged" }, { agentId: "agent-y", mode: "auto", outcome: "acknowledged" }] });
+    const status = await fake.call("computer.panel.status", {});
+    expect(status.modes).toEqual({ "agent-x": "auto", "agent-y": "auto" });
+    expect(fake.list).toHaveBeenCalledWith({ includeBackground: true, page: { limit: 200, cursor: "second" } });
+  });
+
+  it("rejects a safer mode written after client status but before reviewed mutation", async () => {
+    const fake = start();
+    await createAgent(fake, "agent-x");
+    const reviewed = await fake.call("computer.panel.status", {});
+    await fake.call("computer.mode.set", { agentId: "agent-x", mode: "off" });
+    await expect(fake.call("computer.modes.reviewed.set", { workspaceId: "ws-1", mode: "bypass", chats: [{ id: "agent-x", current: reviewed.modes["agent-x"] }] })).rejects.toThrow("changed");
+    expect((await fake.call("computer.panel.status", {})).modes).toEqual({ "agent-x": "off" });
+  });
+
+  it("rejects directory removal and additional members before reviewed mutation", async () => {
+    const fake = start();
+    await createAgent(fake, "agent-x");
+    fake.directory.delete("agent-x");
+    await expect(fake.call("computer.modes.reviewed.set", { workspaceId: "ws-1", mode: "auto", chats: [{ id: "agent-x", current: "ask" }] })).rejects.toThrow("changed");
+    fake.directory.set("agent-x", { id: "agent-x", workspaceId: "ws-1", title: null });
+    fake.directory.set("new-chat", { id: "new-chat", workspaceId: "ws-1", title: null });
+    await expect(fake.call("computer.modes.reviewed.set", { workspaceId: "ws-1", mode: "auto", chats: [{ id: "agent-x", current: "ask" }] })).rejects.toThrow("changed");
+    expect((await fake.call("computer.panel.status", {})).modes).toEqual({ "agent-x": "ask" });
+  });
 
   // Claude gives up on an HTTP MCP call after 60 seconds unless MCP_TOOL_TIMEOUT is higher; the
   // plugin raises it for the chats it equips and signs the new limit into the chat's token, so an

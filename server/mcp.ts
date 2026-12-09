@@ -4,7 +4,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { CancelledNotificationSchema, type ServerNotification, type ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { Mode, Settings } from "../shared/contracts";
+import type { Mode, ReviewedChat, Settings } from "../shared/contracts";
 import { MODE_DESCRIPTIONS } from "../shared/modes";
 import { type Approvals, type ApprovalScopes, singleApp } from "./approvals";
 import type { AuditLog } from "./audit";
@@ -346,19 +346,26 @@ export class ComputerMcp {
 
   // The one way to change an agent's mode. Whatever the old mode let it do (open requests, apps
   // allowed this turn, element numbers) is withdrawn, and a lower mode also interrupts the step the
-  // agent is running, so nothing it started under the old mode keeps going. Setting the mode it
-  // already has changes nothing.
+  // agent is running, so nothing it started under the old mode keeps going. Reaffirming the current
+  // mode does not revoke work, but still invalidates a competing reviewed change in the store.
   async setMode(agentId: string, mode: Mode): Promise<void> {
-    const { control, approvals, scopes, elements, lease, engine } = this.options;
+    const { control } = this.options;
     const current = control.mode(agentId);
-    if (mode === current) return;
+    if (mode !== current) this.prepareModeChange(agentId, mode, current);
+    await control.setMode(agentId, mode);
+  }
+
+  setReviewedModes(expected: readonly ReviewedChat[], mode: Mode, membership: () => Promise<ReviewedChat[]>) {
+    return this.options.control.setReviewedModes(expected, mode, membership, (agentId, current) => this.prepareModeChange(agentId, mode, current));
+  }
+
+  private prepareModeChange(agentId: string, mode: Mode, current: Mode): void {
+    const { approvals, scopes, elements, lease, engine } = this.options;
     this.revoke(agentId);
     approvals.cancelFor(agentId);
     scopes.clear(agentId);
     elements.clear(agentId);
-    const saving = control.setMode(agentId, mode);
     if (MODE_RANK[mode] < MODE_RANK[current] && lease.holderId() === agentId && !this.nativeOwner.has(agentId)) engine.interrupt();
-    await saving;
   }
 
   // Checked before anything touches the Mac and again right before the input is posted: a Stop, Off,

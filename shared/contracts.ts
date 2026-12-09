@@ -39,6 +39,16 @@ export const setModeRpc = defineRpc({
   output: z.object({ mode: modeSchema }),
 });
 
+export const reviewedChatSchema = z.object({ id: z.string().min(1), current: modeSchema.nullable() });
+export type ReviewedChat = z.infer<typeof reviewedChatSchema>;
+export const modeOutcomeSchema = z.object({ agentId: z.string(), mode: modeSchema, outcome: z.enum(["acknowledged", "superseded", "unconfirmed"]) });
+export type ModeOutcome = z.infer<typeof modeOutcomeSchema>;
+export const setReviewedModesRpc = defineRpc({
+  name: "computer.modes.reviewed.set",
+  input: z.object({ workspaceId: z.string().min(1), mode: modeSchema, chats: z.array(reviewedChatSchema).min(1).max(10000) }),
+  output: z.object({ results: z.array(modeOutcomeSchema) }),
+});
+
 // modes holds the mode the server enforces for every agent that has the computer tools; an agent
 // missing from it has none.
 export const statusRpc = defineRpc({

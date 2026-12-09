@@ -1,7 +1,10 @@
-import type { PluginButton, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
-import { modeSchema, panelStatusRpc, setModeRpc, type Mode } from "../shared/contracts";
+import type { PluginButton, PluginButtonContentProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
+import { createElement } from "react";
+import { modeSchema, panelStatusRpc, setReviewedModesRpc, type Mode } from "../shared/contracts";
 import { MODE_LABELS } from "../shared/modes";
 import type { ApprovalNotices } from "./approval-notices";
+import { modeCoverage, sameCoverage, type ModeReview, type ModeReviewController } from "./mode-coverage";
+import { ModeCoverageReview } from "./mode-review";
 
 const LABEL: Record<Mode, string> = { off: "Computer off", ask: "Computer asks", auto: "Computer auto", bypass: "Computer bypass" };
 const CHOICE = { ...MODE_LABELS, bypass: "Bypass: unrestricted apps (ignores blocks and scope)" };
@@ -35,17 +38,41 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
     buttons.clear();
   };
 
-  const setAll = (workspaceId: string, mode: Mode) => async () => {
+  const preview = async (workspaceId: string, mode: Mode) => {
     if (disposed || !membershipReady) throw new Error("The workspace chat list is not ready; wait for it to finish loading");
     const currentRevision = revision;
     const status = await client.rpc(panelStatusRpc, {});
     if (disposed || !membershipReady || currentRevision !== revision) throw new Error("The workspace chat list changed; choose the mode again");
-    const chatIds = [...chats.values()].filter((chat) => chat.workspaceId === workspaceId && Object.hasOwn(status.modes, chat.id)).map((chat) => chat.id);
-    if (!chatIds.length) throw new Error("This workspace has no chats with computer tools; refresh the workspace controls");
-    const results = await Promise.allSettled(chatIds.map((agentId) => client.rpc(setModeRpc, { agentId, mode })));
-    refreshNow();
-    const failed = results.filter((result) => result.status === "rejected").length;
-    if (failed) throw new Error(`Could not set ${CHOICE[mode]} for ${failed} of ${chatIds.length} chats`);
+    return modeCoverage(workspaceId, currentRevision, mode, chats.values(), status.modes);
+  };
+  const reviewContent = (workspaceId: string, mode: Mode) => {
+    const issued = new WeakSet<ModeReview>();
+    let applying = false;
+    const controller: ModeReviewController = {
+      async preview() {
+        const review = await preview(workspaceId, mode);
+        issued.add(review);
+        return review;
+      },
+      async apply(review) {
+        if (applying || !issued.delete(review)) throw new Error("This review has already been used; refresh and review again");
+        applying = true;
+        try {
+          const latest = await preview(workspaceId, mode);
+          if (!sameCoverage(review, latest)) throw new Error("Workspace chats or modes changed; refresh and review again. No changes were sent");
+          const chatIds = review.chats.filter((chat) => chat.current !== null).map((chat) => chat.id);
+          if (!chatIds.length) throw new Error("This workspace has no chats with computer tools; refresh the workspace controls");
+          const { results } = await client.rpc(setReviewedModesRpc, { workspaceId, mode, chats: review.chats.map(({ id, current }) => ({ id, current })) }).catch((error: unknown) => {
+            throw new Error(`Workspace change was not acknowledged: ${error instanceof Error ? error.message : String(error)}. Changes may be partial or unconfirmed; refresh and review before trying again`);
+          });
+          refreshNow();
+          const failed = results.filter((result) => result.outcome !== "acknowledged").length;
+          if (failed) throw new Error(`${chatIds.length - failed} of ${chatIds.length} chat changes acknowledged; ${failed} failed or unconfirmed. ${results.map((result) => `${result.agentId}: ${result.outcome} (${MODE_LABELS[result.mode]})`).join("; ")}. A partial change is possible; refresh and review again`);
+          return `${MODE_LABELS[mode]} acknowledged for ${chatIds.length} chats. Refresh to see current modes.`;
+        } finally { applying = false; }
+      },
+    };
+    return (props: PluginButtonContentProps) => createElement(ModeCoverageReview, { ...props, controller });
   };
   // Paseo focuses the first row when a menu opens, which reads like a selection, and gives plugin
   // rows no checked state; the shared mode's row carries a check icon instead.
@@ -56,7 +83,7 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
       id: mode,
       title: count === 1 ? CHOICE[mode] : `${CHOICE[mode]} for all ${count} chats`,
       ...(mode === shared ? { icon: "Check" } : {}),
-      behavior: { kind: "action", onPress: setAll(workspaceId, mode) },
+      behavior: { kind: "popover", Content: reviewContent(workspaceId, mode) },
     })),
   });
 
@@ -170,6 +197,7 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
   }).catch((error: unknown) => !disposed && console.error("Computerise could not observe agents", error));
 
   return () => {
+    if (disposed) return;
     disposed = true;
     lifetime.abort();
     bootstrap?.controller.abort();

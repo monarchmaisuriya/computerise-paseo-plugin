@@ -3,10 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Mode, panelStatusRpc } from "../shared/contracts";
 import { ApprovalNotices } from "./approval-notices";
 import { contributeModeHeader } from "./mode-header";
+import type { ModeReviewController } from "./mode-coverage";
+
+vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable" }));
+vi.mock("@getpaseo/plugin/client/ui", () => ({ ScrollView: "ScrollView" }));
 
 type Observer = { snapshot(page: unknown): void; update(message: unknown): void };
 type Chat = { id: string; workspaceId: string; title: string };
-type Item = { title: string; icon?: string; behavior: { onPress(): Promise<void> } };
+type Item = { title: string; icon?: string; behavior: { Content(props: object): { props: { controller: ModeReviewController } }; onPress(): Promise<void> } };
 type Header = { workspaceId: string; button: Record<string, unknown>; updates: Record<string, unknown>[]; removed: boolean };
 type Page = { entries: { agent: Chat }[]; pageInfo: { nextCursor: string | null } };
 
@@ -21,18 +25,21 @@ function deferred<T>() {
 // It has no addComposerPill, so a composer pill would fail the test.
 function fakeClient(modes: Record<string, Mode>) {
   const headers: Header[] = [];
-  const state = { failing: false, failSet: new Set<string>(), observer: null as Observer | null, listOptions: null as unknown, setup: Promise.resolve(), statusRead: null as Promise<void> | null, releases: 0, pending: [] as { requestId: string; agentId: string; action: string }[] };
+  const state = { failing: false, failSet: new Set<string>(), observer: null as Observer | null, listOptions: null as unknown, setup: Promise.resolve(), statusRead: null as Promise<void> | null, releases: 0, observerRemovals: 0, pending: [] as { requestId: string; agentId: string; action: string }[] };
   const pages = new Map<string, Promise<Page>>();
   const client = {
-    rpc: async (contract: unknown, input: { agentId: string; mode: Mode }) => {
+    rpc: async (contract: unknown, input: { agentId: string; mode: Mode; chats: { id: string; current: Mode | null }[] }) => {
       if (state.failing) throw new Error("Transport not connected");
       if (contract === panelStatusRpc) {
         if (state.statusRead) await state.statusRead;
         return { modes: { ...modes }, pending: state.pending };
       }
-      if (state.failSet.has(input.agentId)) throw new Error("agent closed");
-      modes[input.agentId] = input.mode;
-      return { mode: input.mode };
+      const results = input.chats.filter((chat) => chat.current !== null).map((chat) => {
+        if (state.failSet.has(chat.id)) return { agentId: chat.id, mode: modes[chat.id], outcome: "unconfirmed" };
+        modes[chat.id] = input.mode;
+        return { agentId: chat.id, mode: input.mode, outcome: "acknowledged" };
+      });
+      return { results };
     },
     addHeaderButton: (contribution: { id: string; workspaceId: string; button: Record<string, unknown> }) => {
       const header: Header = { workspaceId: contribution.workspaceId, button: contribution.button, updates: [], removed: false };
@@ -53,7 +60,7 @@ function fakeClient(modes: Record<string, Mode>) {
           subscription: {
             subscribe: (observer: Observer) => {
               state.observer = observer;
-              return () => undefined;
+              return () => { state.observerRemovals += 1; state.observer = null; };
             },
             release: async () => { state.releases += 1; },
           },
@@ -91,10 +98,87 @@ async function started(modes: Record<string, Mode>, chats: Chat[]) {
   return { ...fake, notified };
 }
 
-const items = (header: Header) => (header.button.behavior as { items: Item[] }).items;
+const controllerOf = (item: Item) => item.behavior.Content({}).props.controller;
+// Existing pagination fixtures still confirm explicitly through the real review controller.
+const items = (header: Header) => (header.button.behavior as { items: Item[] }).items.map((item) => ({ ...item, behavior: { ...item.behavior, async onPress() { const controller = controllerOf(item); await controller.apply(await controller.preview()); } } }));
 const live = (fake: { headers: Header[] }) => fake.headers.filter((header) => !header.removed);
 
 describe("the workspace header mode button", () => {
+  it("removes every header and releases its observer and subscription exactly once on disposal", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-3": "off" }, [slack, other]);
+    expect(live(fake)).toHaveLength(2);
+    dispose?.();
+    dispose?.();
+    await settle();
+    expect(live(fake)).toHaveLength(0);
+    expect(fake.state.observerRemovals).toBe(1);
+    expect(fake.state.releases).toBe(1);
+  });
+
+  it("refuses a preview that resolves after disposal and leaves no usable control", async () => {
+    const fake = await started({ "agent-1": "ask" }, [slack]);
+    const controller = controllerOf(items(fake.headers[0])[2]);
+    const prior = await controller.preview();
+    const status = deferred<void>();
+    fake.state.statusRead = status.promise;
+    const pending = controller.preview();
+    const rejected = expect(pending).rejects.toThrow("workspace chat list changed");
+    dispose?.();
+    status.resolve();
+    await rejected;
+    await expect(controller.apply(prior)).rejects.toThrow("not ready");
+    expect(live(fake)).toHaveLength(0);
+    expect(fake.state.observerRemovals).toBe(1);
+    expect(fake.state.releases).toBe(1);
+    expect(fake.modes).toEqual({ "agent-1": "ask" });
+  });
+  it("opens a review instead of mutating when a workspace mode is chosen", async () => {
+    const fake = await started({ "agent-1": "ask" }, [slack, notes]);
+    expect(items(fake.headers[0])[2].behavior).toMatchObject({ kind: "popover", Content: expect.any(Function) });
+    expect(fake.modes).toEqual({ "agent-1": "ask" });
+  });
+  it("reviews exact chat IDs and current modes, including excluded chats, without writes", async () => {
+    const fake = await started({ "agent-1": "ask" }, [slack, notes, other]);
+    const review = await controllerOf(items(fake.headers[0])[2]).preview();
+    expect(review.chats).toEqual([{ id: "agent-1", title: "Slack thread check", current: "ask" }, { id: "agent-2", title: "Notes cleanup", current: null }]);
+    expect(review.mode).toBe("auto");
+    expect(fake.modes).toEqual({ "agent-1": "ask" });
+  });
+  it("refuses a reviewed action after a new member arrives without silently retargeting", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "ask" }, [slack]);
+    const controller = controllerOf(items(fake.headers[0])[2]);
+    const review = await controller.preview();
+    fake.upsert(notes);
+    await expect(controller.apply(review)).rejects.toThrow("changed; refresh and review again");
+    expect(fake.modes).toEqual({ "agent-1": "ask", "agent-2": "ask" });
+  });
+  it("refuses a reviewed action after another window changes a current mode", async () => {
+    const fake = await started({ "agent-1": "ask", "agent-2": "ask" }, [slack, notes]);
+    const controller = controllerOf(items(fake.headers[0])[3]);
+    const review = await controller.preview();
+    fake.modes["agent-2"] = "off";
+    await expect(controller.apply(review)).rejects.toThrow("changed; refresh and review again");
+    expect(fake.modes).toEqual({ "agent-1": "ask", "agent-2": "off" });
+  });
+  it("refuses an upsert even when the shared mode and chat count stay unchanged", async () => {
+    const fake = await started({ "agent-1": "ask" }, [slack]);
+    const controller = controllerOf(items(fake.headers[0])[2]);
+    const review = await controller.preview();
+    fake.upsert({ ...slack, title: "Renamed chat" });
+    await expect(controller.apply(review)).rejects.toThrow("changed; refresh and review again");
+    expect(fake.modes).toEqual({ "agent-1": "ask" });
+  });
+  it("refuses a duplicate confirmation and confirmation after disposal", async () => {
+    const fake = await started({ "agent-1": "ask" }, [slack]);
+    const controller = controllerOf(items(fake.headers[0])[2]);
+    const review = await controller.preview();
+    await controller.apply(review);
+    await expect(controller.apply(review)).rejects.toThrow("already been used");
+    const fresh = await controller.preview();
+    dispose?.();
+    await expect(controller.apply(fresh)).rejects.toThrow("not ready");
+    expect(fake.modes).toEqual({ "agent-1": "auto" });
+  });
   it("includes a newly observed equipped chat when a retained action runs before redraw", async () => {
     const fake = await started({ "agent-1": "ask", "agent-2": "ask" }, [slack]);
     const off = items(live(fake)[0])[0].behavior.onPress;
@@ -303,7 +387,7 @@ describe("the workspace header mode button", () => {
   it("reports how many chats it could not set, after setting the rest", async () => {
     const fake = await started({ "agent-1": "ask", "agent-2": "ask" }, [slack, notes]);
     fake.state.failSet.add("agent-2");
-    await expect(items(fake.headers[0])[0].behavior.onPress()).rejects.toThrow("Could not set Off for 1 of 2 chats");
+    await expect(items(fake.headers[0])[0].behavior.onPress()).rejects.toThrow("1 of 2 chat changes acknowledged; 1 failed or unconfirmed");
     expect(fake.modes["agent-1"]).toBe("off");
   });
 

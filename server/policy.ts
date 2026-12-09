@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type Mode, modeSchema, type Settings } from "../shared/contracts";
+import { type Mode, type ModeOutcome, type ReviewedChat, modeSchema, type Settings } from "../shared/contracts";
 import { BUILT_IN_BLOCKS, PASEO_BUNDLE_ID } from "../shared/blocks";
 import { readJsonFile, writeJsonFile } from "./json-file";
 
@@ -177,6 +177,7 @@ type Control = z.infer<typeof controlSchema>;
 export class ControlStore {
   private writes: Promise<void> = Promise.resolve();
   private revision = 0;
+  private modeRevision = 0;
 
   private constructor(
     private readonly path: string,
@@ -205,11 +206,46 @@ export class ControlStore {
   // and wins over any save in flight; a mode that allows more applies only once it is saved.
   setMode(agentId: string, mode: Mode): Promise<void> {
     const parsed = modeSchema.parse(mode);
+    this.modeRevision += 1;
     const lowers = MODE_RANK[parsed] <= MODE_RANK[this.mode(agentId)];
     return this.save((current) => ({ ...current, modes: { ...current.modes, [agentId]: parsed } }), lowers);
   }
 
+  setReviewedModes(expected: readonly ReviewedChat[], mode: Mode, membership: () => Promise<ReviewedChat[]>, revoke: (agentId: string, current: Mode) => void): Promise<ModeOutcome[]> {
+    const parsed = modeSchema.parse(mode);
+    const run = this.writes.then(async () => {
+      const revision = this.modeRevision;
+      const latest = await membership();
+      const actual = new Map(latest.map((chat) => [chat.id, chat.current]));
+      if (revision !== this.modeRevision || actual.size !== latest.length || new Set(expected.map((chat) => chat.id)).size !== expected.length || actual.size !== expected.length
+        || expected.some((chat) => !actual.has(chat.id) || actual.get(chat.id) !== chat.current || (chat.current !== null && this.mode(chat.id) !== chat.current))) {
+        throw new Error("Workspace chats or modes changed; refresh and review again. No changes were sent");
+      }
+      const equipped = expected.filter((chat): chat is ReviewedChat & { current: Mode } => chat.current !== null);
+      if (!equipped.length) throw new Error("This workspace has no chats with computer tools; refresh the workspace controls");
+      for (const chat of equipped) if (chat.current !== parsed) revoke(chat.id, chat.current);
+      const modes = { ...this.state.modes };
+      for (const chat of equipped) modes[chat.id] = parsed;
+      // Lowering access stays immediate and survives a failed save. Higher modes wait for disk.
+      for (const chat of equipped) if (MODE_RANK[parsed] <= MODE_RANK[chat.current]) this.state = { ...this.state, modes: { ...this.state.modes, [chat.id]: parsed } };
+      this.modeRevision += 1;
+      const writeRevision = ++this.revision;
+      let saved = false;
+      try {
+        await writeJsonFile(this.path, { ...this.state, modes });
+        saved = true;
+        if (writeRevision === this.revision) this.state = { ...this.state, modes };
+      } catch (error) {
+        console.error("Computerise could not persist reviewed workspace modes", error);
+      }
+      return equipped.map((chat): ModeOutcome => ({ agentId: chat.id, mode: this.mode(chat.id), outcome: !saved ? "unconfirmed" : this.mode(chat.id) === parsed ? "acknowledged" : "superseded" }));
+    });
+    this.writes = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   setStopped(stopped: boolean): Promise<void> {
+    this.modeRevision += 1;
     return this.save((current) => ({ ...current, stopped }), stopped);
   }
 
@@ -218,10 +254,12 @@ export class ControlStore {
   // DEFAULT_MODE. Applied in memory even if the write fails, and repeated on the next start.
   keepExistingAgentsOff(agentIds: readonly string[]): Promise<void> {
     if (this.state.version === 2) return Promise.resolve();
+    this.modeRevision += 1;
     return this.save((current) => ({ ...current, version: 2, modes: { ...Object.fromEntries(agentIds.map((agentId) => [agentId, "off" as const])), ...current.modes } }), true);
   }
 
   removeAgent(agentId: string): Promise<void> {
+    this.modeRevision += 1;
     return this.save((current) => {
       const modes = { ...current.modes };
       delete modes[agentId];
