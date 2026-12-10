@@ -157,7 +157,99 @@ describe("the computer MCP endpoint", () => {
     expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
   });
 
+  it("runs Command-plus in Bypass without an approval", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    expect(await call(client, "key", { keys: "cmd++" })).toMatchObject({ isError: false });
+    expect(rows).toEqual([]);
+    expect(mac.calls.filter((entry) => entry.method === "key")).toEqual([{ method: "key", args: ["cmd++", 1, "com.apple.TextEdit", 42] }]);
+  });
+
+  it("still asks for Command-plus in Automatic mode", async () => {
+    const client = await agent("agent-x", "auto");
+    await call(client, "screenshot");
+    const pending = call(client, "key", { keys: "cmd++" });
+    const { row } = await nextRow(1);
+    expect(mac.calls.filter((entry) => entry.method === "key")).toEqual([]);
+    approvals.answer(row.requestId, "agent-x", true);
+    expect(await pending).toMatchObject({ isError: false });
+    expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
+  });
+
+  it.each(["type", "key"])("refuses Bypass %s after the observed process is replaced", async (tool) => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    mac.screen.front = { ...TEXTEDIT, pid: 99 };
+    expect(await call(client, tool)).toMatchObject({ isError: true });
+    expect(mac.calls.filter((entry) => entry.method === tool)).toEqual([]);
+    expect(rows).toEqual([]);
+  });
+
+  it.each(["type", "key"])("binds the opened app process before %s", async (tool) => {
+    const client = await agent("agent-x", "bypass");
+    expect(await call(client, "open_app", { name: "Notes" })).toMatchObject({ isError: false });
+    expect(await call(client, tool)).toMatchObject({ isError: false });
+    expect(mac.calls.find((entry) => entry.method === tool)?.args.slice(-2)).toEqual(["com.apple.Notes", 43]);
+  });
+
+  it.each(["screenshot", "open_app"])("refuses process replacement during keyboard approval after %s", async (source) => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, source);
+    await control.setMode("agent-x", "ask");
+    const pending = call(client, "type");
+    const { row } = await nextRow(1);
+    mac.screen.front = { ...(source === "open_app" ? NOTES : TEXTEDIT), pid: 99 };
+    approvals.answer(row.requestId, "agent-x", true);
+    expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("screen changed") });
+    expect(mac.calls.filter((entry) => entry.method === "type")).toEqual([]);
+  });
+
   describe("background windows", () => {
+    it("refuses expired text observations before reading field contents", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 120_001);
+      let reads = 0;
+      mac.engine.backgroundText = async () => { reads++; return { text: "stale-field", fingerprint: null }; };
+      try {
+        const result = await call(client, "read_text_range");
+        expect(result).toMatchObject({ isError: true, text: expect.stringContaining("observation expired") });
+        expect(result.text).not.toContain("stale-field");
+        expect(reads).toBe(0);
+      } finally { clock.mockRestore(); }
+    });
+
+    it("refuses text reads while another agent owns the screen", async () => {
+      const client = await agent("agent-x", "bypass");
+      await agent("agent-y", "bypass");
+      await call(client, "read_window");
+      lease.release("agent-x");
+      lease.take("agent-y");
+      let reads = 0;
+      mac.engine.backgroundText = async () => { reads++; return { text: "owner-field", fingerprint: null }; };
+      const result = await call(client, "read_text_range");
+      expect(result).toMatchObject({ isError: true, text: expect.stringContaining("using the screen") });
+      expect(result.text).not.toContain("owner-field");
+      expect(reads).toBe(0);
+    });
+
+    it("does not return text after its screen lease turn changes", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      mac.engine.backgroundText = async () => { lease.release("agent-x"); lease.take("agent-x"); return { text: "revoked-field", fingerprint: null }; };
+      const result = await call(client, "read_text_range");
+      expect(result).toMatchObject({ isError: true, text: expect.stringContaining("screen was released") });
+      expect(result.text).not.toContain("revoked-field");
+    });
+
+    it("reads a fresh text range under the current screen lease", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      expect(await call(client, "read_text_range")).toMatchObject({ isError: false, text: expect.stringContaining('"text":"hello"') });
+      expect(lease.holderId()).toBe("agent-x");
+    });
+
     it("finds unique controls and verifies observed values", async () => {
       const client = await agent("agent-x", "bypass");
       expect(await call(client, "find_control")).toMatchObject({ isError: false, text: expect.stringContaining('"element":1') });
@@ -793,7 +885,7 @@ describe("the computer MCP endpoint", () => {
     const typed = await call(client, "type", { text: "hunter2!" });
     expect(typed.isError).toBe(false);
     expect(mac.effects().map((effect) => effect.method)).toEqual(["screenshot", "uiSnapshot", "type", "uiSnapshot"]);
-    expect(mac.calls.find((effect) => effect.method === "type")?.args).toEqual(["hunter2!", "com.apple.TextEdit"]);
+    expect(mac.calls.find((effect) => effect.method === "type")?.args).toEqual(["hunter2!", "com.apple.TextEdit", 42]);
     expect(rows).toEqual([]);
     const audit = await readFile(auditPath, "utf8");
     expect(audit).toContain('"chars":8');
@@ -1058,7 +1150,7 @@ describe("the computer MCP endpoint", () => {
     await call(client, "screenshot");
     await call(client, "type", { text: "hi" });
     await call(client, "key", { keys: "Return" });
-    expect(mac.effects().filter((effect) => effect.method === "type" || effect.method === "key").map((effect) => effect.args.at(-1))).toEqual(["com.apple.TextEdit", "com.apple.TextEdit"]);
+    expect(mac.effects().filter((effect) => effect.method === "type" || effect.method === "key").map((effect) => effect.args.slice(-2))).toEqual([["com.apple.TextEdit", 42], ["com.apple.TextEdit", 42]]);
   });
 
   // The state read after the action comes first: it catches the corner push and stops computer use,

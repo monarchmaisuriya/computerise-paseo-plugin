@@ -277,21 +277,23 @@ export class MacEngine {
     await this.pointer({ action: "scroll", ...point, ...SCROLL_TICK[direction], ticks: amount }, [{ ...point, ...owner }], point);
   }
 
-  // receiver is the bundle id of the app the caller checked; keys stop if another app is in front.
-  async type(text: string, receiver: string): Promise<void> {
+  // Bind the observed process too when supplied; another instance of the same app is not the receiver.
+  async type(text: string, receiver: string, receiverPid?: number): Promise<void> {
     if (text.length < 1 || text.length > LIMITS.typeUnits) throw new Error(`Expected 1 to ${LIMITS.typeUnits} characters to type, got ${text.length}`);
     requireBundleId(receiver);
+    if (receiverPid !== undefined) requireIntIn("receiver process id", receiverPid, 1, 2_147_483_647);
     await this.controllableDisplay();
     const units = Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
-    await this.script("keyboard", { kind: "text", units, receiver }, postedSchema, SCRIPT_TIMEOUT_MS + units.length * MS_PER_TYPED_UNIT);
+    await this.script("keyboard", { kind: "text", units, receiver, receiverPid }, postedSchema, SCRIPT_TIMEOUT_MS + units.length * MS_PER_TYPED_UNIT);
   }
 
-  async key(combo: string, repeat: number, receiver: string): Promise<void> {
+  async key(combo: string, repeat: number, receiver: string, receiverPid?: number): Promise<void> {
     requireIntIn("key repeat", repeat, 1, LIMITS.keyRepeat);
     const { code, flags } = parseKeyCombo(combo);
     requireBundleId(receiver);
+    if (receiverPid !== undefined) requireIntIn("receiver process id", receiverPid, 1, 2_147_483_647);
     await this.controllableDisplay();
-    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
+    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
   }
 
   // Brings a running app forward. Callers re-read the screen afterwards: activation is not reliable.

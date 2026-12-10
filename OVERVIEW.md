@@ -14,6 +14,10 @@ New agents receive the computer tools when they are created. Agents created befo
 
 ## Safety and data
 
+Keyboard input supports function keys F1-F20, Help, keypad keys and shifted US ANSI symbols, including Command-plus. Physical shortcuts use the US layout; Unicode text uses the separate typing tool. Automatic mode still asks for Command, Control and Option shortcuts; Bypass does not.
+
+Foreground typing and key presses check the observed process before each character or repeated press, including in Bypass. Another process of the same app requires a fresh observation. This is not exact-window keyboard delivery, and process IDs may be reused after exit. Background text-range reads expire after 120 seconds and require the one-agent screen lease; withdrawn or stale reads return no field contents. Inspect uncertain input outcomes before repeating them.
+
 - Screenshots and accessibility snapshots are returned to the agent and are therefore sent to that agent's model provider. Because new agents start in ask mode, they can take them without asking until you set them to Off. The Computer panel also shows the latest screenshot in the connected Paseo app. Each capture is written to a temporary file in the plugin's private folder and deleted as soon as it is read; after that, the latest screenshot is held only in plugin memory, and the panel downloads it only when a new one is taken.
 - Every input action reads the front window's accessibility controls just before and just after it and returns what changed to the agent, so that text reaches the model provider without a separate request. An app blocked from view is never read.
 - **Check Screen Recording** in the panel captures one point of the menu bar corner to a temporary file and deletes it; the image is not shown or sent anywhere.

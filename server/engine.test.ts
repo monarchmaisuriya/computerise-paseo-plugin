@@ -145,6 +145,23 @@ describe("identifying apps", () => {
 });
 
 describe("pointer and keyboard actions", () => {
+  it("carries the checked keyboard process into text and key scripts", async () => {
+    const mac = fakeMac();
+    const engine = engineOn(mac);
+    await engine.type("hello", "com.apple.TextEdit", 42);
+    await engine.key("Return", 1, "com.apple.TextEdit", 42);
+    expect(mac.calls.filter((call) => call.file === "osascript" && scriptName(call.args) === "keyboard").map((call) => scriptInput(call).receiverPid)).toEqual([42, 42]);
+  });
+
+  it("refuses invalid keyboard process ids before touching macOS", async () => {
+    const mac = fakeMac();
+    const engine = engineOn(mac);
+    await expect(engine.type("hello", "com.apple.TextEdit", 0)).rejects.toThrow("Expected receiver process id");
+    await expect(engine.key("Return", 1, "com.apple.TextEdit", -1)).rejects.toThrow("Expected receiver process id");
+    await expect(engine.type("hello", "com.apple.TextEdit", 1.5)).rejects.toThrow("Expected receiver process id");
+    await expect(engine.key("Return", 1, "com.apple.TextEdit", Number.NaN)).rejects.toThrow("Expected receiver process id");
+    expect(mac.calls).toEqual([]);
+  });
   it("preserves the checked process identity through the pointer request", async () => {
     const mac = fakeMac();
     await engineOn(mac).move({ x: 400, y: 220 }, { ...OWNER, pid: 42 });
