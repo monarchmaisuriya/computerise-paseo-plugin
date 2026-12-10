@@ -1,0 +1,109 @@
+{
+  "source_commit": "377ca1230e8bd3a2ec1b094545d4d8254a37f5df",
+  "environment": {
+    "macOS": "26.7.3",
+    "build": "25G342",
+    "architecture": "arm64",
+    "node": "v24.22.1",
+    "swift": "6.4.2",
+    "display": {
+      "width_points": 1512,
+      "height_points": 982,
+      "scale": 2
+    },
+    "keyboard_source": "com.apple.keylayout.ABC-India"
+  },
+  "synthetic_only_fields": {
+    "desktop_target": "not applicable",
+    "foreground_before_after": "not applicable: no activation or desktop input",
+    "pointer_before_after": "not applicable: synthetic image only",
+    "capture_generation": "one generated fixture image per suite, fresh recognizer process per case"
+  },
+  "records": [
+    {
+      "original_log": "desktop-coverage-baseline.log",
+      "command": "npm test",
+      "sha256": "28597d784e43dc7a850e5d5bcf1352c64c474697c060ce028c5d716e31cf31f6",
+      "output": "\n> computerise@0.16.0 test\n> vitest run\n\n\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise\n\n\n Test Files  24 passed | 2 skipped (26)\n      Tests  466 passed | 14 skipped (480)\n   Start at  14:18:06\n   Duration  23.48s (transform 1.94s, setup 0ms, import 5.13s, tests 30.01s, environment 1ms)\n\n"
+    },
+    {
+      "original_log": "desktop-coverage-types.log",
+      "command": "npm run typecheck",
+      "sha256": "4b59e480424f418891e41cb95fc5d24e2dacf9ee27d506194df54945e0e29c07",
+      "output": "\n> computerise@0.16.0 typecheck\n> tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.server.json\n\n"
+    },
+    {
+      "original_log": "desktop-readiness.log",
+      "command": "COMPUTERISE_LIVE=1 npx vitest run server/engine.live.test.ts -t 'checks Screen Recording and Accessibility|process-bound text and keys'",
+      "sha256": "621f420fef0d29626cc5efdf094c1bb9093d3eac41bdcb6d8e2b9df5b195c986",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-desktop-coverage\n\n\n Test Files  1 passed (1)\n      Tests  2 passed | 11 skipped (13)\n   Start at  14:19:27\n   Duration  749ms (transform 58ms, setup 0ms, import 109ms, tests 565ms, environment 0ms)\n\n"
+    },
+    {
+      "original_log": "desktop-ocr-live.log",
+      "command": "COMPUTERISE_DESKTOP_LIVE=1 npx vitest run server/desktop-coverage.live.test.ts",
+      "sha256": "378ba05271ba58dcbc7c7f5c50e32855ab58d5d54315f92e81a155e4d4410590",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-desktop-coverage\n\n\n Test Files  1 passed (1)\n      Tests  5 passed (5)\n   Start at  14:22:20\n   Duration  2.44s (transform 11ms, setup 0ms, import 19ms, tests 2.34s, environment 0ms)\n\n"
+    },
+    {
+      "original_log": "desktop-ocr-mutant.log",
+      "command": "COMPUTERISE_DESKTOP_LIVE=1 npx vitest run server/desktop-coverage.live.test.ts (deliberately changed synthetic text)",
+      "sha256": "c9858f16bb111b46c9eb10663cafd0a04c786c6a9da61c241a871c142ebfb9d9",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-desktop-coverage\n\n \u276f server/desktop-coverage.live.test.ts (5 tests | 5 failed) 2202ms\n     \u00d7 recognizes the synthetic fixture through a fresh native bridge, run 1 373ms\n     \u00d7 recognizes the synthetic fixture through a fresh native bridge, run 2 332ms\n     \u00d7 recognizes the synthetic fixture through a fresh native bridge, run 3 330ms\n     \u00d7 recognizes the synthetic fixture through a fresh native bridge, run 4 350ms\n     \u00d7 recognizes the synthetic fixture through a fresh native bridge, run 5 324ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 5 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  server/desktop-coverage.live.test.ts > synthetic desktop observation feasibility > recognizes the synthetic fixture through a fresh native bridge, run 1\n FAIL  server/desktop-coverage.live.test.ts > synthetic desktop observation feasibility > recognizes the synthetic fixture through a fresh native bridge, run 2\nAssertionError: expected 'Different fixture 1357' to be 'Computerise trial 2468' // Object.is equality\n\nExpected: \"Computerise trial 2468\"\nReceived: \"Different fixture 1357\"\n\n \u276f server/desktop-coverage.live.test.ts:47:34\n     45|     const observations = JSON.parse(stdout);\n     46|     expect(observations).toHaveLength(1);\n     47|     expect(observations[0].text).toBe(\"Computerise trial 2468\");\n       |                                  ^\n     48|     expect(observations[0].confidence).toBeGreaterThanOrEqual(0.9);\n     49|     expect(observations[0].x).toBeGreaterThanOrEqual(0);\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/5]\u23af\n\n FAIL  server/desktop-coverage.live.test.ts > synthetic desktop observation feasibility > recognizes the synthetic fixture through a fresh native bridge, run 3\n FAIL  server/desktop-coverage.live.test.ts > synthetic desktop observation feasibility > recognizes the synthetic fixture through a fresh native bridge, run 4\n FAIL  server/desktop-coverage.live.test.ts > synthetic desktop observation feasibility > recognizes the synthetic fixture through a fresh native bridge, run 5\nAssertionError: expected 'Different fixture 1357' to be 'Computerise trial 2468' // Object.is equality\n\nExpected: \"Computerise trial 2468\"\nReceived: \"Different fixture 1357\"\n\n \u276f server/desktop-coverage.live.test.ts:47:34\n     45|     const observations = JSON.parse(stdout);\n     46|     expect(observations).toHaveLength(1);\n     47|     expect(observations[0].text).toBe(\"Computerise trial 2468\");\n       |                                  ^\n     48|     expect(observations[0].confidence).toBeGreaterThanOrEqual(0.9);\n     49|     expect(observations[0].x).toBeGreaterThanOrEqual(0);\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[2/5]\u23af\n\n\n Test Files  1 failed (1)\n      Tests  5 failed (5)\n   Start at  14:22:35\n   Duration  2.29s (transform 10ms, setup 0ms, import 16ms, tests 2.20s, environment 0ms)\n\n"
+    },
+    {
+      "original_log": "desktop-background-trial.log",
+      "command": "COMPUTERISE_BACKGROUND_LIVE=1 npx vitest run server/background.live.test.ts",
+      "sha256": "53e46994b50f5444070f29c45ea5fb655651dbd9cb0a442a53108ab185fdc8db",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-desktop-coverage\n\n \u276f server/background.live.test.ts (1 test | 1 failed) 4754ms\n     \u00d7 reads, replaces, inserts, and presses a native control without taking foreground or pointer 4754ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  server/background.live.test.ts > background control on macOS > reads, replaces, inserts, and presses a native control without taking foreground or pointer\nAssertionError: expected { accepted: true, \u2026(2) } to deeply equal { accepted: true, \u2026(2) }\n\n- Expected\n+ Received\n\n  {\n    \"accepted\": true,\n    \"foregroundChanged\": false,\n-   \"pointerChanged\": false,\n+   \"pointerChanged\": true,\n  }\n\n \u276f server/background.live.test.ts:55:96\n     53|       expect(state.elements[longField - 1].truncated).toBe(true);\n     54|       expect(state.elements[longField - 1].fingerprint).toBeTruthy();\n     55|       expect(await engine.backgroundAct(state, longField, \"replace_ran\u2026\n       |                                                                                                ^\n     56|       state = await engine.backgroundRead(window);\n     57|       expect(state.elements[longField - 1].fingerprint).toBe(createHas\u2026\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/1]\u23af\n\n\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n   Start at  14:21:09\n   Duration  4.92s (transform 46ms, setup 0ms, import 91ms, tests 4.75s, environment 0ms)\n\n"
+    },
+    {
+      "original_log": "desktop-ocr-final.log",
+      "command": "COMPUTERISE_DESKTOP_LIVE=1 npx vitest run server/desktop-coverage.live.test.ts",
+      "sha256": "86d4a6a720c9ef55107faea2624349c832710eda59a9d29bec04bc9d46dab416",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-desktop-coverage\n\n\n Test Files  1 passed (1)\n      Tests  5 passed (5)\n   Start at  14:24:27\n   Duration  2.25s (transform 10ms, setup 0ms, import 17ms, tests 2.16s, environment 0ms)\n\n"
+    },
+    {
+      "original_log": "desktop-full-final.log",
+      "command": "npm test",
+      "sha256": "b7a5cf889c541c74eabaf60a8ac44e9017433b50ef15c718426027e762c63d39",
+      "output": "\n> computerise@0.16.0 test\n> vitest run\n\n\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-desktop-coverage\n\n\n Test Files  24 passed | 3 skipped (27)\n      Tests  466 passed | 19 skipped (485)\n   Start at  14:24:30\n   Duration  22.89s (transform 1.60s, setup 0ms, import 3.71s, tests 29.62s, environment 2ms)\n\n"
+    },
+    {
+      "original_log": "desktop-types-final.log",
+      "command": "npm run typecheck",
+      "sha256": "4b59e480424f418891e41cb95fc5d24e2dacf9ee27d506194df54945e0e29c07",
+      "output": "\n> computerise@0.16.0 typecheck\n> tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.server.json\n\n"
+    }
+  ],
+  "fresh_process_probe_results": {
+    "provenance": "original tool response preserved from this session; no independent file timestamp was recorded",
+    "expected_text": "Computerise trial 2468",
+    "milliseconds": [
+      376,
+      329,
+      341,
+      310,
+      311
+    ],
+    "verified_text": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "confidence": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "limitations": [
+    "Individual per-case timestamps and raw OCR boxes were not retained in the initial probe; no values are reconstructed.",
+    "Test logs retain runner summaries, not every passing assertion output.",
+    "No frozen benchmark run was executed.",
+    "The background pointer failure is unresolved."
+  ]
+}

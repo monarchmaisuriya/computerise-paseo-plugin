@@ -1,7 +1,7 @@
 # Broad macOS desktop coverage
 
 - Date: 2026-12-10 14:10
-- Status: planning; full because display coordinates, desktop input and public tool contracts have broad effects
+- Status: in progress (feasibility partial; runtime release blocked); full because display coordinates, desktop input and public tool contracts have broad effects
 - Repos: computerise (canonical remote repository: computerise-paseo-plugin)
 - Folders: server, shared, docs; runtime packaging only if feasibility evidence requires it
 - Files: existing server/engine.ts, server/engine-scripts.ts, server/background-scripts.ts, server/background.ts, server/mcp.ts, server/keys.ts, server/elements.ts, server/script-host.ts, server/plugin.ts and associated tests; shared/contracts.ts, shared/workflows.ts; package.json, paseo-plugin.json, README.md, OVERVIEW.md, CHANGELOG.md. Proposed new test/report paths are named in Parts.
@@ -241,8 +241,8 @@ No production environment changes. Repository commit/PR publication of the plan 
 
 ### Feasibility and baseline (executable after approval, maximum 16 hours)
 
-- [ ] Record baseline version/OS/display/input-layout/permission state in the proposed feasibility report. Run existing suite and typecheck. Done: exact commands, counts and enabled/skipped native suites recorded.
-- [ ] Define the 60 ordinary-workflow scenarios before measuring: 10 displays/capture, 10 window lifecycle, 10 native/accessibility controls, 10 browser/canvas/transient UI, 10 text/keyboard/gestures, 10 verification/recovery/user coexistence. Each has reset, expected outcome, timeout, allowed context and classification. Guardrail fault-injection cases are an additional suite, not part of the success denominator. Done: every row is reproducible without choosing new requirements.
+- [x] Record baseline version/OS/display/input-layout/permission state in the proposed feasibility report. Run existing suite and typecheck. Done: exact commands, counts and enabled/skipped native suites recorded in docs/desktop-coverage-feasibility.md and docs/desktop-coverage-evidence.json.
+- [ ] Define the 60 ordinary-workflow scenarios before measuring: 10 displays/capture, 10 window lifecycle, 10 native/accessibility controls, 10 browser/canvas/transient UI, 10 text/keyboard/gestures, 10 verification/recovery/user coexistence. Each has reset, expected outcome, timeout, allowed context and classification. Guardrail fault-injection cases are an additional suite, not part of the success denominator. Progress: 60 scenario definitions recorded in docs/desktop-coverage-matrix.md; fixture-specific benchmark implementation remains incomplete.
 - [ ] Extend disposable fixtures only enough to exercise the trial table; no product tool/schema/settings changes. Done: fixture records intended target, actual input and changing visual counter; scratch resources are identified exactly.
 - [ ] Execute five reset runs per applicable priority trial and report unsupported/missing equipment/unknown effects. Run the four-hour maximum helper prototype only if bridge evidence justifies it. Done: mechanism recommendation follows the specified gate, with raw results and no unsupported compatibility claim.
 - [ ] Write the next increment's detailed design, proposed contracts/limits and architecture decision only where needed. Done: independent review can implement it without choosing architecture; unresolved trials block only their matching capabilities.
@@ -281,7 +281,7 @@ Independent, present as is; 0 blocking, 0 must-verify, 0 notes. All 13 plan rubr
 
 ## Changes made
 
-Planning and research only. No capability implementation, runtime version change or trial execution in this task.
+Initial planning publication changed no runtime code. Subsequent feasibility increment adds a synthetic image fixture, five opt-in recognition tests, the 60-scenario definitions, a partial findings report and durable original test evidence. Synthetic OCR succeeded in five fresh-process probes and five final test cases; deliberate text mismatch failed all five cases. Default suite: 466 passed, 19 optional native cases not enabled; typechecks passed. Existing background live test failed with pointerChanged=true during accepted range editing; cause unresolved. Only one display available. No runtime implementation, version/dependency change, plugin reload or registry artifact update is justified by this partial result. Remaining milestone checkboxes stay open.
 
 ## Open questions
 
