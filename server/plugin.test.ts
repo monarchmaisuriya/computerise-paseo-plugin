@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { writeFileSync } from "node:fs";
+import type { PluginNotificationSendInput, PluginServerContext } from "@getpaseo/plugin/server";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVAL_ROW_KIND, type Settings, settingsSchema } from "../shared/contracts";
@@ -18,17 +18,22 @@ const other = { excalidraw: { type: "stdio", command: "excalidraw" } };
 const otherApproval = { kind: "mcp", server: "excalidraw", tool: "draw" };
 
 function fakeServer(values: Settings) {
-  const before = new Map<string, Handler>();
-  const on = new Map<string, Handler>();
+  const hooks = new Map<string, Handler>();
   const rpc = new Map<string, Handler>();
+  const notifications: PluginNotificationSendInput[] = [];
   const settings: { state: { status: "ready"; revision: string; values: Settings } | { status: "invalid"; revision: string; error: string } } = { state: { status: "ready", revision: "1", values } };
   const server = {
     registerSettings: () => ({ read: async () => settings.state, subscribe: () => () => undefined }),
-    before: (name: string, handler: Handler) => before.set(name, handler),
-    on: (name: string, handler: Handler) => on.set(name, handler),
+    addHook: (name: string, handler: Handler) => hooks.set(name, handler),
     handle: (contract: { name: string }, handler: Handler) => rpc.set(contract.name, handler),
     registerProvider: () => undefined,
     registerUsageSource: () => undefined,
+    notifications: {
+      send: async (input: PluginNotificationSendInput) => {
+        notifications.push(input);
+        return { status: "sent", notificationId: `n-${notifications.length}` };
+      },
+    },
   } as unknown as PluginServerContext;
   const respondToPermission = vi.fn(async (_input: { requestId: string }) => undefined);
   const appended: Row[] = [];
@@ -47,7 +52,7 @@ function fakeServer(values: Settings) {
     },
   };
   const agent = (id: string) => ({ id, cwd: "/tmp", provider: "claude", workspaceId: "ws-1", parentAgentId: null, title: null });
-  const fire = (name: string, event: unknown) => (on.get(name) as (event: unknown, context: unknown) => Promise<void>)(event, { paseo });
+  const fire = (name: string, event: unknown) => (hooks.get(name) as (event: unknown, context: unknown) => Promise<void>)(event, { paseo });
   return {
     server,
     settings,
@@ -55,19 +60,20 @@ function fakeServer(values: Settings) {
     pages,
     list,
     appended,
+    notifications,
     respondToPermission,
     create: (config: Record<string, unknown>, env?: Record<string, string>) =>
-      (before.get("agent.create") as (input: unknown, context: unknown) => Promise<{ config: Record<string, any>; env?: Record<string, string> }>)({ request: { config, ...(env ? { env } : {}) } }, { paseo }),
+      (hooks.get("agent.create.before") as (input: unknown, context: unknown) => Promise<{ config: Record<string, any>; env?: Record<string, string> }>)({ request: { config, ...(env ? { env } : {}) } }, { paseo }),
     // labels: what Paseo 0.14 passes (a child's names its parent); null leaves them out, as the 0.13 types do.
     sessionOpen: (agentId: string, reason: string, env: Record<string, string>, labels: Record<string, string> | null = {}) =>
-      (before.get("agent.session_open") as (input: unknown, context: unknown) => Promise<unknown>)(
+      (hooks.get("agent.open.before") as (input: unknown, context: unknown) => Promise<unknown>)(
         { request: { agentId, workspaceId: "ws-1", provider: "claude", cwd: "/tmp", reason, purpose: "interactive", title: null, ...(labels ? { labels } : {}), tools: [], mcpServers: {}, env } },
         { paseo },
       ),
-    permission: (request: Record<string, unknown>) => fire("agent.permission_requested", { agent: agent("agent-1"), request }),
-    turnEnded: (id: string) => fire("agent.turn_ended", { agent: agent(id), turnId: null, outcome: { kind: "completed" }, timeline: [] }),
-    closed: (id: string) => fire("agent.closed", { agent: agent(id) }),
-    archived: (id: string) => fire("agent.archived", { agent: agent(id), archivedAt: "2026-10-25T00:00:00Z" }),
+    permission: (request: Record<string, unknown>) => fire("agent.permission.before", { agent: agent("agent-1"), request }),
+    turnEnded: (id: string) => fire("agent.turn.after", { agent: agent(id), turnId: null, outcome: { kind: "completed" }, timeline: [] }),
+    closed: (id: string) => fire("agent.close.after", { agent: agent(id) }),
+    archived: (id: string) => fire("agent.archive.after", { agent: agent(id), archivedAt: "2026-10-25T00:00:00Z" }),
     call: (name: string, input: unknown) => (rpc.get(name) as (input: unknown, context: unknown) => Promise<any>)(input, { paseo }),
   };
 }
@@ -224,7 +230,7 @@ describe("computerise server entry", () => {
     await fake.sessionOpen("agent-y", "create", created.env ?? {});
     const after = await connect(created);
     expect((await callTool(after, "screenshot")).isError).toBe(false);
-    await fake.call("computer.mode.set", { agentId: "agent-y", mode: "off" });
+    await expect(fake.call("computer.mode.set", { agentId: "agent-y", mode: "off" })).rejects.toThrow("This chat has no computer tools");
     expect((await callTool(after, "screenshot")).isError).toBe(false);
     await fake.call("computer.mode.set", { agentId: "agent-x", mode: "off" });
     expect((await callTool(after, "screenshot")).text).toBe("Computer use is off for this agent; the user can turn it on with /computer ask");
@@ -243,6 +249,18 @@ describe("computerise server entry", () => {
       { requestId: "c1", response: { behavior: "allow" } },
       { requestId: "c2", response: { behavior: "allow" } },
     ]);
+  });
+
+  // Paseo 0.20.3 names the MCP tool in request.mcp; Codex then also names the tool, so only this
+  // plugin's own tools are approved, not any tool a server with the same name offers.
+  it("approves only this plugin's own tools when Paseo names the MCP tool", async () => {
+    const fake = start();
+    await fake.permission({ id: "s1", name: `${SERVER_NAME}.click`, mcp: { server: SERVER_NAME, tool: "click" } });
+    await fake.permission({ id: "s2", name: `mcp__${SERVER_NAME}__screenshot`, mcp: { server: SERVER_NAME, tool: "screenshot" } });
+    await fake.permission({ id: "f1", name: `${SERVER_NAME}.delete_files`, mcp: { server: SERVER_NAME, tool: "delete_files" } });
+    await fake.permission({ id: "f2", name: "CodexMcpElicitation", mcp: { server: SERVER_NAME, tool: "delete_files" }, metadata: { serverName: SERVER_NAME } });
+    await fake.permission({ id: "f3", name: "excalidraw.click", mcp: { server: "excalidraw", tool: "click" } });
+    expect(fake.respondToPermission.mock.calls.map(([input]) => input.requestId)).toEqual(["s1", "s2"]);
   });
 
   it.each(["turnEnded", "closed", "archived"] as const)("frees the screen when the holder's %s event arrives", async (event) => {
@@ -273,6 +291,14 @@ describe("computerise server entry", () => {
     await callTool(client, "screenshot");
     const click = await callTool(client, "click", { element: 1 });
     expect(click.text.split("\n")[0]).toBe(forgotten ? "No element numbers yet: call ui_snapshot first" : "Done: click left on element 1 (AXTextArea) at (160, 220) on TextEdit");
+  });
+
+  it("refuses a mode for a chat that has no computer tools, and saves nothing", async () => {
+    const fake = start();
+    await createAgent(fake, "agent-x");
+    await expect(fake.call("computer.mode.set", { agentId: "unequipped", mode: "auto" })).rejects.toThrow("This chat has no computer tools");
+    expect((await fake.call("computer.status", {})).modes).toEqual({ "agent-x": "ask" });
+    expect(JSON.parse(readFileSync(join(fake.root, "control.json"), "utf8")).modes).not.toHaveProperty("unequipped");
   });
 
   it("revokes an archived agent's token and saved mode", async () => {
@@ -335,6 +361,21 @@ describe("computerise server entry", () => {
     await fake.call("computer.approval.answer", { requestId: row.data.requestId, agentId: "agent-x", allow: true });
     expect((await pending).isError).toBe(false);
     expect(fake.mac.effects().map((effect) => effect.method)).toEqual(["screenshot", "uiSnapshot", "type", "uiSnapshot"]);
+  });
+
+  it("notifies once per approval request, naming the chat and opening it on tap", async () => {
+    const fake = start();
+    const x = await createAgent(fake, "agent-x");
+    const client = await connect(x);
+    await callTool(client, "screenshot");
+    const pending = callTool(client, "type", { text: "hello" });
+    for (let i = 0; i < 200 && fake.notifications.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    const [{ row }] = fake.appended;
+    await fake.call("computer.approval.answer", { requestId: row.data.requestId, agentId: "agent-x", allow: false });
+    await pending;
+    for (let i = 0; i < 200 && fake.appended.length < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(fake.appended.map(({ row }) => row.data.status)).toEqual(["pending", "denied"]);
+    expect(fake.notifications).toEqual([{ title: "Computer action waiting", body: 'title of agent-x: type "hello"', key: row.data.requestId, open: { type: "agent", agentId: "agent-x" } }]);
   });
 
   it("reports and changes modes and the global stop through RPCs", async () => {
@@ -440,6 +481,21 @@ describe("computerise server entry", () => {
     const status = await Promise.race([fake.call("computer.panel.status", {}), new Promise((resolve) => setTimeout(() => resolve("timed out"), 500))]);
     expect(status).toMatchObject({ stopped: false, pending: [] });
     expect(await fake.call("computer.stop.set", { stopped: true })).toEqual({ stopped: true });
+  });
+
+  it("withdraws pending approvals when the plugin unloads, without saving a Stop", async () => {
+    const fake = start();
+    const x = await createAgent(fake, "agent-x");
+    await fake.call("computer.mode.set", { agentId: "agent-x", mode: "ask" });
+    const client = await connect(x);
+    await callTool(client, "screenshot");
+    void callTool(client, "click", { x: 400, y: 220 }).catch(() => undefined);
+    for (let i = 0; i < 200 && !fake.appended.some(({ row }) => row.data.status === "pending"); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect((await fake.call("computer.panel.status", {})).pending).toHaveLength(1);
+    await cleanup();
+    cleanup = () => undefined;
+    expect((await fake.call("computer.panel.status", {})).pending).toEqual([]);
+    expect((await fake.call("computer.status", {})).stopped).toBe(false);
   });
 
   it("withdraws a pending approval when the agent's turn ends", async () => {

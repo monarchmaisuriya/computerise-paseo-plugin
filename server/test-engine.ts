@@ -1,6 +1,6 @@
 import type { ScreenWindow, UiSnapshot, WindowOwner } from "./engine";
 import type { Engine } from "./mcp";
-import type { BackgroundState, BackgroundWindow } from "./background";
+import type { BackgroundState, BackgroundWindow, OffscreenApp } from "./background";
 
 export const TEXTEDIT = { name: "TextEdit", bundleId: "com.apple.TextEdit", pid: 42, within: [] as string[] };
 export const NOTES = { name: "Notes", bundleId: "com.apple.Notes", pid: 43, within: [] as string[] };
@@ -27,11 +27,13 @@ export function fakeEngine() {
     elements: [{ role: "AXTextArea", label: null, value: "hello", frame: [10, 20, 300, 400] }] as UiSnapshot["elements"],
     windows: [] as ScreenWindow[],
     backgroundWindows: [{ id: 7, ...TEXTEDIT, instance: "test-launch-1", title: "Document", x: 10, y: 20, width: 300, height: 400 }] as BackgroundWindow[],
+    offscreenApps: [] as OffscreenApp[],
   };
   const calls: { method: string; args: unknown[] }[] = [];
   const record = (method: string) => async (...args: unknown[]) => void calls.push({ method, args });
   const engine: Engine = {
     backgroundWindows: async () => screen.backgroundWindows,
+    offscreenApps: async () => screen.offscreenApps,
     backgroundRead: async (window): Promise<BackgroundState> => ({ window, elements: screen.elements.map((element) => ({ ...element, identifier: null, enabled: true, expanded: null, fingerprint: null, truncated: false, selection: null, secure: false, writable: true, actions: ["AXPress"] })), cut: false, offset: 0, includeMenus: false }),
     backgroundAct: async (...args) => { calls.push({ method: "backgroundAct", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
     backgroundCapture: async () => ({ jpeg: Buffer.from("jpeg"), width: 300, height: 400 }),

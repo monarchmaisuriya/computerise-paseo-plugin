@@ -1,12 +1,12 @@
 <img src="computerise.png" width="160" alt="Computerise logo">
 
-Version 0.9.0 adds explicit Bypass approvals, clearer permission and readiness controls, process-aware pointer checks, and a keyboard receiver check before each character. Requires Paseo 0.20.2 or later.
+Requires Paseo 0.20.2 or later.
 
 # Computerise
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.14.1**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.15.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -22,7 +22,7 @@ Current release: **v0.14.1**. Computerise follows [Semantic Versioning](https://
 - An optional screenshot returned with any input action (`screenshot: true`)
 - One long-lived engine process, so each step takes milliseconds instead of a new process
 - Per-agent `off`, `ask`, `auto`, and explicitly selected `bypass` modes
-- Allow and Deny cards in agent chats, plus "Allow <app> this turn" for pointer actions; each waiting request also shows a desktop notification naming the chat
+- Allow and Deny cards in agent chats, plus "Allow <app> this turn" for pointer actions; each waiting request also sends a Paseo notification naming the chat; tapping it opens the chat
 - A one-agent-at-a-time screen lease
 - Outside Bypass, built-in app blocks and inherited helper-app blocks; Bypass grants unrestricted app access
 - Global Stop and Resume controls

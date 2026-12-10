@@ -1,7 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Mode, panelStatusRpc } from "../shared/contracts";
-import { ApprovalNotices } from "./approval-notices";
 import { contributeModeHeader } from "./mode-header";
 import type { ModeReviewController } from "./mode-coverage";
 
@@ -90,12 +89,11 @@ afterEach(() => {
 
 async function started(modes: Record<string, Mode>, chats: Chat[]) {
   const fake = fakeClient(modes);
-  const notified: string[][] = [];
-  dispose = contributeModeHeader(fake.client, new ApprovalNotices((title, body) => notified.push([title, body])));
+  dispose = contributeModeHeader(fake.client);
   await settle();
   fake.state.observer?.snapshot({ entries: chats.map((agent) => ({ agent })), pageInfo: { nextCursor: null } });
   await settle();
-  return { ...fake, notified };
+  return fake;
 }
 
 const controllerOf = (item: Item) => item.behavior.Content({}).props.controller;
@@ -312,7 +310,7 @@ describe("the workspace header mode button", () => {
     const fake = fakeClient({ "agent-1": "ask" });
     const setup = deferred<void>();
     fake.state.setup = setup.promise;
-    dispose = contributeModeHeader(fake.client, new ApprovalNotices(() => undefined));
+    dispose = contributeModeHeader(fake.client);
     dispose();
     setup.resolve();
     await settle();
@@ -406,16 +404,6 @@ describe("the workspace header mode button", () => {
     fake.removeChat("agent-1");
     await settle();
     expect(live(fake)).toEqual([]);
-  });
-
-  it("notifies about a waiting approval once, naming the agent's chat", async () => {
-    const fake = await started({ "agent-1": "ask" }, [slack]);
-    fake.state.pending = [{ requestId: "r1", agentId: "agent-1", action: "open Slack (com.tinyspeck.slackmacgap)" }];
-    fake.upsert(slack);
-    await settle();
-    fake.upsert(slack);
-    await settle();
-    expect(fake.notified).toEqual([["Computer action waiting", "Slack thread check: open Slack (com.tinyspeck.slackmacgap)"]]);
   });
 
   it("reports a failed refresh once until a refresh succeeds again", async () => {

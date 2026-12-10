@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { z } from "zod";
-import { answerApprovalRpc, APPROVAL_ROW_KIND, APPROVAL_TIMEOUT_SECONDS, computerSettings, type healthSchema, panelHealthRpc, panelScreenshotRpc, panelStatusRpc, permissionActionRpc, type Settings, setModeRpc, setReviewedModesRpc, setStopRpc, statusRpc } from "../shared/contracts";
+import { answerApprovalRpc, APPROVAL_ROW_KIND, APPROVAL_TIMEOUT_SECONDS, type ApprovalRow, computerSettings, type healthSchema, panelHealthRpc, panelScreenshotRpc, panelStatusRpc, permissionActionRpc, type Settings, setModeRpc, setReviewedModesRpc, setStopRpc, statusRpc } from "../shared/contracts";
 import { Approvals, ApprovalScopes } from "./approvals";
 import { AuditLog } from "./audit";
 import { ElementTables } from "./elements";
@@ -104,6 +104,24 @@ export function isPluginWorkerCwd(root: string, cwd: string): boolean {
   return basename(pluginData) === "plugin-data" && parts.length >= 2 && parts[0] !== ".." && !isAbsolute(parts[0]) && parts[1] === "workers";
 }
 
+const ownTools = new Set<string>(TOOL_NAMES);
+const claudeToolName = new RegExp(`^mcp__${SERVER_NAME}__(.+)$`);
+
+type PermissionRequestTool = { name: string; mcp?: { server: string; tool: string }; metadata?: Record<string, unknown> };
+
+// The MCP tool a permission request is for. Paseo 0.20.3 names it in `mcp`. Older Paseo leaves it
+// out: Claude names the tool mcp__<server>__<tool>, and Codex names only the server, so its tool is
+// null (unknown). A server called paseo-computerise__x shares the Claude prefix, so the caller still
+// checks the tool against this plugin's own.
+export function requestedTool(request: PermissionRequestTool): { server: string; tool: string | null } | null {
+  if (request.mcp) return { server: request.mcp.server, tool: request.mcp.tool };
+  const claude = claudeToolName.exec(request.name);
+  if (claude) return { server: SERVER_NAME, tool: claude[1] };
+  const serverName = request.metadata?.serverName;
+  if (request.name === "CodexMcpElicitation" && typeof serverName === "string") return { server: serverName, tool: null };
+  return null;
+}
+
 export function contributeComputer(server: PluginServerContext, options: ComputerOptions) {
   const platform = options.platform ?? process.platform;
   const settings = server.registerSettings(computerSettings);
@@ -137,6 +155,18 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     return handle.current()?.title ?? agentId;
   }
 
+  // A card in a chat the user is not looking at waits unseen until it times out, so each new request
+  // also notifies on the user's desktop, web, or phone; a tap opens the chat. The card works without
+  // it, so a failed notification is logged and the request still waits.
+  async function notifyWaiting(agentId: string, row: ApprovalRow): Promise<void> {
+    try {
+      const result = await server.notifications.send({ title: "Computer action waiting", body: `${await agentTitle(agentId)}: ${row.action}`, key: row.requestId, open: { type: "agent", agentId } });
+      if (result.status === "rate_limited") console.error(`[computerise] Paseo rate-limited the notification for approval ${row.requestId}; the card in the chat still waits`);
+    } catch (error) {
+      console.error(`[computerise] could not notify about approval ${row.requestId} (${String(error)}); the card in the chat still waits`);
+    }
+  }
+
   async function start(): Promise<Runtime> {
     const root = await options.resolveRoot();
     const tokens = new TokenAuthority(await loadTokenSecret(root));
@@ -154,6 +184,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
         show: async (agentId, rowId, row) => {
           if (!paseo) throw new Error("Paseo has not connected to the plugin yet");
           await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: rowId, kind: APPROVAL_ROW_KIND, version: 1, data: row });
+          if (row.status === "pending") void notifyWaiting(agentId, row);
         },
       },
       async () => (await currentSettings()).approvalTimeoutSeconds * 1_000,
@@ -207,7 +238,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   }
 
   // Always drop what a parent agent passed down, so a child never acts with its parent's seat.
-  server.before("agent.create", async ({ request }, { paseo: api }) => {
+  server.addHook("agent.create.before", async ({ request }, { paseo: api }) => {
     remember(api);
     const { config } = request;
     const mcpServers = Object.fromEntries(Object.entries(config.mcpServers ?? {}).filter(([name]) => name !== SERVER_NAME));
@@ -255,7 +286,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
 
   // The seat set at creation reaches session_open only when reason is "create" (checked in the spike).
   // The mode is saved before the seat is bound, so the agent's first call already sees it.
-  server.before("agent.session_open", async ({ request }, { paseo: api }) => {
+  server.addHook("agent.open.before", async ({ request }, { paseo: api }) => {
     remember(api);
     const seat = request.env[SEAT_ENV];
     if (!runtime || request.reason !== "create" || !seat) return;
@@ -271,13 +302,12 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   const effectiveModes = (seats: Seats, control: ControlStore) => Object.fromEntries(seats.agents().map((agentId) => [agentId, control.mode(agentId)]));
 
   // The plugin asks the user itself in ask mode, so the CLI's own prompt for these tools would ask
-  // twice. Claude names the tool mcp__<server>__<tool>; Codex names only the server. Claude names
-  // are matched in full: a server called paseo-computerise__x shares the prefix.
-  const claudeToolNames = new Set<string>(TOOL_NAMES.map((tool) => `mcp__${SERVER_NAME}__${tool}`));
-  server.on("agent.permission_requested", async ({ agent, request }, { paseo: api }) => {
+  // twice.
+  server.addHook("agent.permission.before", async ({ agent, request }, { paseo: api }) => {
     remember(api);
     if (!runtime) return;
-    const ours = claudeToolNames.has(request.name) || (request.name === "CodexMcpElicitation" && request.metadata?.serverName === SERVER_NAME);
+    const tool = requestedTool(request);
+    const ours = tool !== null && tool.server === SERVER_NAME && (tool.tool === null || ownTools.has(tool.tool));
     if (!ours) return;
     await api.agents.ref(agent.id).respondToPermission({ requestId: request.id, response: { behavior: "allow" } });
   });
@@ -292,18 +322,18 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     lease.release(agent.id);
     scopes.clear(agent.id);
   };
-  server.on("agent.turn_ended", releaseLease);
+  server.addHook("agent.turn.after", releaseLease);
   // Element numbers outlive a turn, because every element action re-checks its control; they do
   // not outlive the agent.
-  server.on("agent.closed", async (event, context) => {
+  server.addHook("agent.close.after", async (event, context) => {
     await releaseLease(event, context);
     if (runtime) (await runtime).elements.clear(event.agent.id);
   });
-  server.on("agent.archived", async ({ agent }, { paseo: api }) => {
+  server.addHook("agent.archive.after", async ({ agent }, { paseo: api }) => {
     remember(api);
     if (!runtime) return;
     const { lease, calls, rates, seats, control, scopes, elements, approvals, computer } = await runtime;
-    computer.revoke(agent.id);
+    computer.forget(agent.id);
     approvals.cancelFor(agent.id);
     lease.release(agent.id);
     scopes.clear(agent.id);
@@ -316,7 +346,9 @@ export function contributeComputer(server: PluginServerContext, options: Compute
 
   server.handle(setModeRpc, async ({ agentId, mode }, { paseo: api }) => {
     remember(api);
-    const { computer } = await requireRuntime();
+    const { computer, seats } = await requireRuntime();
+    // A chat without a seat has no computer tools, so a saved mode would only grow control.json.
+    if (!seats.agents().includes(agentId)) throw new Error("This chat has no computer tools; start a new chat to use them");
     await computer.setMode(agentId, mode);
     (await requireRuntime()).panel.clearImage();
     return { mode };
@@ -434,6 +466,9 @@ export function contributeComputer(server: PluginServerContext, options: Compute
 
   return async () => {
     const resolved = await runtime?.catch(() => null);
+    // Unloading is not a Stop: the open requests are withdrawn and their timers cleared, and nothing
+    // is saved, so computer use is on as before when the plugin loads again.
+    resolved?.approvals.cancelAll();
     resolved?.host?.close();
     const http = resolved?.http;
     if (!http) return;

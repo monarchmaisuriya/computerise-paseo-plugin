@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { ScreenRecording } from "../shared/contracts";
-import { backgroundResultSchema, backgroundStateSchema, backgroundWindowSchema, type BackgroundAction, type BackgroundState, type BackgroundWindow } from "./background";
+import { backgroundResultSchema, backgroundStateSchema, backgroundWindowSchema, offscreenAppSchema, type BackgroundAction, type BackgroundState, type BackgroundWindow, type OffscreenApp } from "./background";
 import type { ScriptName } from "./engine-scripts";
 import { modifierFlags, parseKeyCombo } from "./keys";
 import { perCallScripts, type ScriptRunner } from "./script-host";
@@ -173,6 +173,10 @@ export class MacEngine {
 
   async backgroundWindows(): Promise<BackgroundWindow[]> {
     return (await this.script("background", { kind: "list" }, z.object({ windows: z.array(backgroundWindowSchema) }))).windows;
+  }
+
+  async offscreenApps(): Promise<OffscreenApp[]> {
+    return (await this.script("offscreenApps", {}, z.object({ apps: z.array(offscreenAppSchema) }))).apps;
   }
 
   backgroundRead(window: BackgroundWindow, options: { offset?: number; limit?: number; includeMenus?: boolean } = {}): Promise<BackgroundState> {

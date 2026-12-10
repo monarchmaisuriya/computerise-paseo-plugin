@@ -7,6 +7,8 @@ export const backgroundStateSchema = z.object({ window: backgroundWindowSchema, 
 export const backgroundResultSchema = z.object({ accepted: z.literal(true), foregroundChanged: z.boolean(), pointerChanged: z.boolean() });
 export const backgroundActionSchema = workflowActionSchema;
 export type BackgroundWindow = z.infer<typeof backgroundWindowSchema>;
+export const offscreenAppSchema = z.object({ pid: z.number().int().positive(), name: z.string(), bundleId: z.string().nullable(), within: z.array(z.string()), hidden: z.boolean() });
+export type OffscreenApp = z.infer<typeof offscreenAppSchema>;
 export type BackgroundState = z.infer<typeof backgroundStateSchema>;
 export type BackgroundAction = z.infer<typeof backgroundActionSchema>;
 

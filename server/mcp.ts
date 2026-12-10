@@ -13,6 +13,7 @@ import { type Capture, LIMITS, type MacEngine, type MouseButton, type Point, typ
 import { canBeGlobalShortcut } from "./keys";
 import { type AppRef, blockLevel, type ControlStore, type Failsafe, type Lease, LeaseHeldError, MODE_RANK, type RateLimiter } from "./policy";
 import type { Seats } from "./seats";
+import { sleep } from "./sleep";
 import type { TokenAuthority, TokenScope } from "./tokens";
 import type { PanelState } from "./panel-state";
 import { PLUGIN_VERSION } from "./version";
@@ -57,7 +58,7 @@ function auditFailed(error: unknown): void {
 
 export type Engine = Pick<
   MacEngine,
-  "status" | "windowAt" | "activate" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText"
+  "status" | "windowAt" | "activate" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText"
 >;
 
 export interface ComputerMcpOptions {
@@ -215,7 +216,10 @@ function wantsScreenshot(args: unknown): boolean {
 }
 
 export class ComputerMcp {
+  // Each agent's current operation epoch. Epochs come from one counter and are never reused, so an
+  // agent forgotten on archive gets a new one that no operation started before matches.
   private readonly operationEpochs = new Map<string, number>();
+  private lastEpoch = 0;
   private readonly queueRequests = new Map<string, symbol>();
   private readonly nativeOwner = new Map<string, number>();
   private readonly backgroundStates = new Map<string, BackgroundState>();
@@ -226,8 +230,16 @@ export class ComputerMcp {
     this.backgroundStates.delete(agentId);
     this.backgroundReadAt.delete(agentId);
   }
+  private epochOf(agentId: string): number {
+    let epoch = this.operationEpochs.get(agentId);
+    if (epoch === undefined) {
+      epoch = ++this.lastEpoch;
+      this.operationEpochs.set(agentId, epoch);
+    }
+    return epoch;
+  }
   revoke(agentId: string): void {
-    this.operationEpochs.set(agentId, (this.operationEpochs.get(agentId) ?? 0) + 1);
+    this.operationEpochs.set(agentId, ++this.lastEpoch);
     this.clearBackground(agentId);
     this.options.approvals.cancelFor(agentId);
     this.options.scopes.clear(agentId);
@@ -235,6 +247,13 @@ export class ComputerMcp {
     this.queueRequests.delete(agentId);
     this.options.panel?.clearImage();
     if (this.nativeOwner.has(agentId)) this.options.engine.interrupt();
+  }
+
+  // Drops what the endpoint keeps for an archived agent. Its operations end too: they started under
+  // an epoch the agent no longer has.
+  forget(agentId: string): void {
+    this.revoke(agentId);
+    this.operationEpochs.delete(agentId);
   }
 
   private requireWindowScope(agentId: string, window: BackgroundWindow): void {
@@ -247,7 +266,7 @@ export class ComputerMcp {
     return blockLevel(app, settings, this.requireRunning(agentId));
   }
   private requireOperation(agentId: string, context: CallContext, mode?: Mode): void {
-    if (context.signal?.aborted || (context.epoch !== undefined && context.epoch !== (this.operationEpochs.get(agentId) ?? 0)) || (mode !== undefined && this.options.control.mode(agentId) !== mode) || (mode !== undefined && (this.options.control.stopped() || this.options.workflows?.paused(agentId)))) {
+    if (context.signal?.aborted || (context.epoch !== undefined && context.epoch !== this.epochOf(agentId)) || (mode !== undefined && this.options.control.mode(agentId) !== mode) || (mode !== undefined && (this.options.control.stopped() || this.options.workflows?.paused(agentId)))) {
       this.options.elements.clear(agentId);
       this.clearBackground(agentId);
       this.options.panel?.clearImage();
@@ -373,7 +392,7 @@ export class ComputerMcp {
   // waiting refuses the action.
   private requireMayAct(agentId: string, approved: boolean, turn: number, signal: AbortSignal | undefined, shortcut = false, epoch?: number): void {
     if (signal?.aborted) throw new Refusal(CLIENT_GONE);
-    if (epoch !== undefined && epoch !== (this.operationEpochs.get(agentId) ?? 0)) throw new Refusal("This operation was revoked; no further input is allowed");
+    if (epoch !== undefined && epoch !== this.epochOf(agentId)) throw new Refusal("This operation was revoked; no further input is allowed");
     const mode = this.requireRunning(agentId);
     if (mode === "ask" && !approved) throw new Refusal("The agent was switched to ask mode while this action waited; nothing was done");
     if (mode === "auto" && shortcut && !approved) throw new Refusal("This shortcut needs approval in Automatic mode; nothing was done. Request it again");
@@ -427,7 +446,7 @@ export class ComputerMcp {
 
   private async read<A>(agentId: string, spec: ReadSpec<A>, args: A, status: ScreenStatus, settings: Settings, afterAction: boolean, turn = 0, signal?: AbortSignal) {
     const mode = this.requireRunning(agentId);
-    const epoch = this.operationEpochs.get(agentId) ?? 0;
+    const epoch = this.epochOf(agentId);
     if (spec.background) {
       this.clearBackground(agentId);
       const readGeneration = this.backgroundGeneration;
@@ -443,7 +462,7 @@ export class ComputerMcp {
     const result = await spec.run(agentId, args, status, settings);
     const after = await this.options.engine.status();
     const finalSettings = await this.options.settings();
-    if (this.requireRunning(agentId) !== mode || epoch !== (this.operationEpochs.get(agentId) ?? 0) || signal?.aborted) throw new Refusal("Read access changed while reading; request a fresh observation");
+    if (this.requireRunning(agentId) !== mode || epoch !== this.epochOf(agentId) || signal?.aborted) throw new Refusal("Read access changed while reading; request a fresh observation");
     if (this.effectiveScope(agentId)) throw new Refusal("Foreground capture is outside this agent's current window restrictions");
     if (after.front && this.appBlock(agentId, after.front, finalSettings) === "no-view") throw new Refusal(`${appLabel(after.front)} is blocked from view`);
     if (after.front?.pid !== front?.pid || after.front?.bundleId !== front?.bundleId) throw new Refusal("The screen changed while reading; try again");
@@ -544,7 +563,7 @@ export class ComputerMcp {
           if (expected) {
             const deadline = Date.now() + 5000;
             while (!conditionMatches(state, expected) && Date.now() < deadline) {
-              await new Promise((resolve) => setTimeout(resolve, 250));
+              await sleep(250, signal);
               this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
               if (generation !== this.backgroundGeneration) throw new Refusal("Verification access was revoked");
               this.requireWindowScope(agentId, state.window);
@@ -664,7 +683,7 @@ export class ComputerMcp {
     try {
       agentId = seats.agentFor(seat);
       if (agentId === null) throw new Refusal(NOT_READY);
-      const epoch = this.operationEpochs.get(agentId) ?? 0;
+      const epoch = this.epochOf(agentId);
       if (context.epoch === undefined) context = { ...context, epoch };
       else if (context.epoch !== epoch) throw new Refusal("This operation was revoked; start a new request");
       const mode = spec.kind === "info" ? this.options.control.mode(agentId) : this.requireRunning(agentId);
@@ -725,17 +744,25 @@ export class ComputerMcp {
       return window;
     };
     const windowInput = { pid: z.number().int().positive(), window_id: z.number().int().positive() };
-    register<Record<string, never>>("list_windows", "List background windows", "List visible native app windows with process and window IDs. Does not activate apps or move the pointer. Apps blocked from view are omitted.", {}, {
+    register<Record<string, never>>("list_windows", "List background windows", "List native app windows on this desktop with process and window IDs, then running apps with no window here (on another desktop, minimised or hidden), which open_app brings forward. Does not activate apps or move the pointer. Apps blocked from view are omitted and counted.", {}, {
       kind: "read", background: true,
       run: async (agentId, _args, _status, settings) => {
-        const listed = await engine.backgroundWindows();
+        const [listed, elsewhere] = await Promise.all([engine.backgroundWindows(), engine.offscreenApps()]);
         const current = await this.options.settings();
-        const windows = listed.filter((window) => this.appBlock(agentId, window, settings) !== "no-view" && this.appBlock(agentId, window, current) !== "no-view" && scopeAllows(this.effectiveScope(agentId), window));
-        return { content: textContent(windows.map((window) => `window_id=${window.id} pid=${window.pid} ${window.name} (${window.bundleId ?? "unknown"}) ${JSON.stringify(window.title)}`).join("\n") || "No readable windows on screen") };
+        const visible = (app: { bundleId: string | null; within: readonly string[] }) => this.appBlock(agentId, app, settings) !== "no-view" && this.appBlock(agentId, app, current) !== "no-view";
+        const windows = listed.filter((window) => visible(window) && scopeAllows(this.effectiveScope(agentId), window));
+        // Foreground tools (open_app) are refused under an app scope, so apps elsewhere are only offered without one.
+        const reachable = this.effectiveScope(agentId) ? [] : elsewhere.filter(visible);
+        const blocked = new Set([...listed, ...elsewhere].filter((app) => !visible(app)).map((app) => app.bundleId ?? app.name)).size;
+        const lines = windows.map((window) => `window_id=${window.id} pid=${window.pid} ${window.name} (${window.bundleId ?? "unknown"}) ${JSON.stringify(window.title)}`);
+        if (lines.length === 0) lines.push("No readable windows on this desktop");
+        if (reachable.length) lines.push(`Running with no window on this desktop (another desktop, minimised or hidden); open_app brings one forward: ${reachable.map((app) => `${app.name} (${app.bundleId ?? "unknown"})`).join(", ")}`);
+        if (blocked) lines.push(`${blocked} app${blocked === 1 ? " is" : "s are"} blocked from view in Computer settings and not listed`);
+        return { content: textContent(lines.join("\n")) };
       },
     });
     const observe = async (agentId: string, args: { pid: number; window_id: number }, context: CallContext): Promise<BackgroundState> => {
-      if (context.epoch !== (this.operationEpochs.get(agentId) ?? 0)) throw new Refusal("This operation was revoked; start a new request");
+      if (context.epoch !== this.epochOf(agentId)) throw new Refusal("This operation was revoked; start a new request");
       if (context.signal?.aborted) throw new Refusal(CLIENT_GONE);
       this.requireRunning(agentId);
       const turn = lease.take(agentId);
@@ -747,7 +774,7 @@ export class ComputerMcp {
       this.requireTurn(agentId, turn);
       this.requireWindowScope(agentId, state.window);
       if (context.signal?.aborted || generation !== this.backgroundGeneration) throw new Refusal("The window observation was revoked");
-      if (context.epoch !== (this.operationEpochs.get(agentId) ?? 0)) throw new Refusal("This operation was revoked; start a new request");
+      if (context.epoch !== this.epochOf(agentId)) throw new Refusal("This operation was revoked; start a new request");
       if (this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("The selected app is blocked from view");
       return state;
     };
@@ -760,7 +787,7 @@ export class ComputerMcp {
         const result = await engine.backgroundText(state, args.element, args.range);
         const finalSettings = await this.options.settings();
         this.requireRunning(agentId); this.requireWindowScope(agentId, state.window);
-        if (context.signal?.aborted || generation !== this.backgroundGeneration || context.epoch !== (this.operationEpochs.get(agentId) ?? 0) || this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("Text access was revoked");
+        if (context.signal?.aborted || generation !== this.backgroundGeneration || context.epoch !== this.epochOf(agentId) || this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("Text access was revoked");
         return textContent(JSON.stringify(result));
       },
     });
@@ -771,7 +798,7 @@ export class ComputerMcp {
         if (state.cut) throw new Refusal("The tree is incomplete; cannot verify a unique condition");
         if (conditionMatches(state, args.condition)) return { met: true, waitedMs: Date.now() - start, state };
         if (Date.now() >= deadline) break;
-        await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 250); context.signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true }); });
+        await sleep(250, context.signal);
       } while (Date.now() <= deadline);
       return { met: false, waitedMs: Date.now() - start };
     };
@@ -796,7 +823,7 @@ export class ComputerMcp {
         const finalSettings = await this.options.settings();
         this.requireRunning(agentId); this.requireWindowScope(agentId, state.window);
         this.requireTurn(agentId, turn);
-        if (generation !== this.backgroundGeneration || context.epoch !== (this.operationEpochs.get(agentId) ?? 0)) throw new Refusal("Preview access was revoked");
+        if (generation !== this.backgroundGeneration || context.epoch !== this.epochOf(agentId)) throw new Refusal("Preview access was revoked");
         if (context.signal?.aborted || this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("Preview access was revoked");
         if (shot.jpeg.length > 10 * 1024 * 1024) throw new Refusal("The window preview exceeds 10 MB");
         return [{ type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" }, { type: "text", text: `Selected window ${state.window.id}, ${shot.width} x ${shot.height}; historical capture` }];
@@ -804,8 +831,8 @@ export class ComputerMcp {
     });
     register<{ operation: "acquire" | "yield" | "cancel" | "status"; timeout_ms?: number }>("control_queue", "Control queue", "Join the FIFO control queue, yield ownership, cancel waiting, or read status. Acquiring control never approves an input action.", { operation: z.enum(["acquire", "yield", "cancel", "status"]), timeout_ms: z.number().int().min(100).max(30000).optional() }, {
       kind: "pause", run: async (args, agentId, context) => {
-        if (args.operation === "yield") { this.revoke(agentId); lease.release(agentId); context.epoch = this.operationEpochs.get(agentId) ?? 0; }
-        if (args.operation === "cancel") { this.revoke(agentId); lease.cancelWait(agentId); context.epoch = this.operationEpochs.get(agentId) ?? 0; }
+        if (args.operation === "yield") { this.revoke(agentId); lease.release(agentId); context.epoch = this.epochOf(agentId); }
+        if (args.operation === "cancel") { this.revoke(agentId); lease.cancelWait(agentId); context.epoch = this.epochOf(agentId); }
         if (args.operation === "acquire") {
           const ticket = Symbol("control-request");
           if (this.queueRequests.has(agentId)) throw new Refusal("This agent already has a control request waiting");
@@ -816,11 +843,11 @@ export class ComputerMcp {
             while (lease.holderId() !== agentId) {
               this.requireRunning(agentId);
               if (this.queueRequests.get(agentId) !== ticket) throw new Refusal("The queue request was canceled");
-              if (context.epoch !== (this.operationEpochs.get(agentId) ?? 0)) throw new Refusal("The queue request was revoked");
+              if (context.epoch !== this.epochOf(agentId)) throw new Refusal("The queue request was revoked");
               if (context.signal?.aborted) throw new Refusal(CLIENT_GONE);
               if (!lease.holderId() && lease.queue()[0] === agentId) { lease.take(agentId); break; }
               if (Date.now() >= deadline) throw new Refusal("Control queue wait timed out");
-              await new Promise((resolve) => setTimeout(resolve, 100));
+              await sleep(100, context.signal);
             }
           } finally { if (this.queueRequests.get(agentId) === ticket) { this.queueRequests.delete(agentId); lease.cancelWait(agentId); } }
         }
