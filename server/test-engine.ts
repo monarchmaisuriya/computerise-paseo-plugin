@@ -39,6 +39,7 @@ export function fakeEngine() {
     backgroundCapture: async () => ({ jpeg: Buffer.from("jpeg"), width: 300, height: 400 }),
     humanActivity: async () => ({ pid: 99, idleSeconds: 10 }),
     backgroundText: async () => ({ text: "hello", fingerprint: null }),
+    recognizeCapture: async () => ({ cut: false, observations: [] }),
     status: async () => {
       calls.push({ method: "status", args: [] });
       if (screen.statusError) throw new Error(screen.statusError);

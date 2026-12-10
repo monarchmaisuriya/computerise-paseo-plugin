@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { MacEngine } from "./engine";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import Ajv2020 from "ajv/dist/2020";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -155,6 +156,97 @@ describe("the computer MCP endpoint", () => {
     expect(await call(client, "key", { keys: "cmd+s" })).toMatchObject({ isError: false });
     expect(rows).toEqual([]);
     expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
+  });
+
+  it("recognizes exactly the returned screenshot bytes only when requested", async () => {
+    const client = await agent("agent-x", "bypass");
+    let recognized: Buffer | undefined;
+    mac.engine.recognizeCapture = async (shot) => { recognized = shot.jpeg; return { cut: false, observations: [{ text: "Canvas label", confidence: 1, frame: [10, 20, 30, 40] }] }; };
+    await call(client, "screenshot");
+    expect(recognized).toBeUndefined();
+    const result = await call(client, "screenshot", { ocr: true });
+    expect(result).toMatchObject({ isError: false, text: expect.stringContaining('"coordinate_space":"image-top-left"') });
+    expect(result.text).toContain("Canvas label");
+    expect(recognized).toEqual(Buffer.from("jpeg"));
+    expect(mac.calls.filter((entry) => entry.method === "screenshot")).toHaveLength(2);
+  });
+
+  it("does not disclose recognized text after Stop during recognition", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.engine.recognizeCapture = async () => { await computer.stopAll(); return { cut: false, observations: [{ text: "withdrawn text", confidence: 1, frame: [0, 0, 1, 1] }] }; };
+    const result = await call(client, "screenshot", { ocr: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("withdrawn text");
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
+  });
+
+  it("keeps malformed recognition text out of responses and local history", async () => {
+    const client = await agent("agent-x", "bypass");
+    const native = new MacEngine({ run: async () => "private-screen-marker malformed", scratchDir: tempDir("computerise-ocr-error-") });
+    mac.engine.recognizeCapture = (shot) => native.recognizeCapture(shot);
+    const result = await call(client, "screenshot", { ocr: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("private-screen-marker");
+    expect(await readFile(auditPath, "utf8")).not.toContain("private-screen-marker");
+    expect(JSON.stringify(panel.snapshot())).not.toContain("private-screen-marker");
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
+  });
+
+  it("returns zoom OCR in image-local coordinates from the same zoom capture", async () => {
+    const client = await agent("agent-x", "bypass");
+    let recognized: Buffer | undefined;
+    mac.engine.recognizeCapture = async (shot) => { recognized = shot.jpeg; return { cut: false, observations: [{ text: "Zoom label", confidence: 1, frame: [20, 30, 40, 50] }] }; };
+    const result = await call(client, "zoom", { region: [100, 100, 200, 200], ocr: true });
+    expect(result).toMatchObject({ isError: false, text: expect.stringContaining('"width":200,"height":200') });
+    expect(result.text).toContain('"frame":[20,30,40,50]');
+    expect(recognized).toEqual(Buffer.from("zoomed"));
+    expect(mac.calls.filter((entry) => entry.method === "zoom")).toHaveLength(1);
+  });
+
+  it("does not disclose recognized text after a mode downgrade during OCR", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.engine.recognizeCapture = async () => { await computer.setMode("agent-x", "auto"); return { cut: false, observations: [{ text: "old-mode-text", confidence: 1, frame: [0, 0, 1, 1] }] }; };
+    const result = await call(client, "screenshot", { ocr: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("old-mode-text");
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
+  });
+
+  it("does not disclose OCR after its screen lease is released during recognition", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.engine.recognizeCapture = async () => { lease.release("agent-x"); return { cut: false, observations: [{ text: "old-lease-text", confidence: 1, frame: [0, 0, 1, 1] }] }; };
+    const result = await call(client, "screenshot", { ocr: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("old-lease-text");
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
+  });
+
+  it("refuses an outsider OCR request while another agent holds the screen", async () => {
+    const ownerClient = await agent("agent-x", "bypass");
+    const outsider = await agent("agent-y", "bypass");
+    await call(ownerClient, "screenshot");
+    let recognitions = 0;
+    mac.engine.recognizeCapture = async () => { recognitions++; return { cut: false, observations: [] }; };
+    expect(await call(outsider, "screenshot", { ocr: true })).toMatchObject({ isError: true, text: expect.stringContaining("using the screen") });
+    expect(recognitions).toBe(0);
+  });
+
+  it("refuses OCR when a hidden window appears during recognition", async () => {
+    const client = await agent("agent-x", "auto");
+    mac.engine.recognizeCapture = async () => { mac.screen.windows = [{ id: 99, bundleId: ONE_PASSWORD.bundleId, within: [], x: 10, y: 20, width: 100, height: 100 }]; return { cut: false, observations: [{ text: "stale-mask-text", confidence: 1, frame: [0, 0, 1, 1] }] }; };
+    const result = await call(client, "screenshot", { ocr: true });
+    expect(result).toMatchObject({ isError: true, text: expect.stringContaining("hidden app's window") });
+    expect(result.text).not.toContain("stale-mask-text");
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
+  });
+
+  it("does not enable OCR for an action screenshot unless separately requested", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    let recognitions = 0;
+    mac.engine.recognizeCapture = async () => { recognitions++; return { cut: false, observations: [] }; };
+    expect(await call(client, "click", { x: 400, y: 220, screenshot: true })).toMatchObject({ isError: false });
+    expect(recognitions).toBe(0);
   });
 
   it("runs Command-plus in Bypass without an approval", async () => {

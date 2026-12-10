@@ -68,6 +68,12 @@ Screenshots capture the full main display by default. Turn on **Show agents only
 
 ## Development
 
+### Optional text recognition
+
+`screenshot` and `zoom` accept `ocr: true` to append locally recognized text from the same image already authorized by the capture policy. Calls without it are unchanged. The appended JSON labels its coordinate space `image-top-left` and includes image dimensions, `cut`, and observations with text, confidence and `[x, y, width, height]` frames. Zoom frames are local to the returned zoom image, not desktop coordinates. No actionable element numbers are created and no input is sent.
+
+Recognition uses Apple's Vision framework locally, but returned text goes to the agent's model provider just like the image. Accuracy and language support depend on the host; confidence is not proof. Duplicate labels remain separate and an empty result does not prove a control is absent. Capture masking outside Bypass and all withdrawal checks still apply. Limits: 10 MiB encoded image, 40 million decoded pixels, 200 observations and 2000 UTF-16 units per observation; `cut` indicates bounded output. Recognition temporarily writes only the already-authorized image into private scratch storage and removes that exact file when processing ends. Errors are content-free. No compiler, new helper or additional permission is required at runtime.
+
 ```bash
 npm install
 npm test

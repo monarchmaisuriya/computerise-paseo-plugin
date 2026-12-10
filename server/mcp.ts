@@ -58,7 +58,7 @@ function auditFailed(error: unknown): void {
 
 export type Engine = Pick<
   MacEngine,
-  "status" | "windowAt" | "activate" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText"
+  "status" | "windowAt" | "activate" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture"
 >;
 
 export interface ComputerMcpOptions {
@@ -285,20 +285,32 @@ export class ComputerMcp {
   // Tool calls still running, by seat and request id. Each POST gets its own MCP server, so a
   // client's cancellation arrives at a server that never saw the call and must find it here.
   private readonly running = new Map<string, AbortController>();
-  private readonly screenshotSpec: ReadSpec<Record<string, never>>;
+  private readonly screenshotSpec: ReadSpec<{ ocr?: boolean }>;
+
+  private async captureText(shot: Capture, enabled: boolean | undefined): Promise<Content[]> {
+    if (!enabled) return [];
+    const result = await this.options.engine.recognizeCapture(shot);
+    return textContent(JSON.stringify({ coordinate_space: "image-top-left", width: shot.width, height: shot.height, ...result }));
+  }
 
   constructor(private readonly options: ComputerMcpOptions) {
     this.screenshotSpec = {
       kind: "read",
-      run: async (agentId, _args, status, settings) => {
+      run: async (agentId, args, status, settings) => {
         const pid = capturedPid(status, settings);
-        const { shot, note } = await this.hidingCapture(agentId, settings, (hide) => options.engine.screenshot(pid, hide));
+        let recognized: Content[] = [];
+        const { shot, note } = await this.hidingCapture(agentId, settings, async (hide) => {
+          const shot = await options.engine.screenshot(pid, hide);
+          recognized = await this.captureText(shot, args.ocr);
+          return shot;
+        });
         const front = status.front ? appLabel(status.front) : "none";
         const scope = pid === null ? "" : "; only the front app's windows are shown, the rest is black";
         return {
           content: [
             { type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" },
             { type: "text", text: `Main display, ${shot.width} x ${shot.height} points; front app: ${front}; pointer at ${at(status.cursor)}${scope}${note}` },
+            ...recognized,
           ],
           accepted: () => options.panel?.screenshot(agentId, shot.jpeg, shot.width, shot.height),
         };
@@ -977,7 +989,7 @@ export class ComputerMcp {
       { kind: "info", run: async (agentId) => textContent(await this.statusReport(agentId)) },
     );
 
-    register("screenshot", "Screenshot", "Capture the main display. The image is at point size: a coordinate read off it is the coordinate to click.", {}, this.screenshotSpec);
+    register("screenshot", "Screenshot", "Capture the main display. The image is at point size. Optional ocr returns recognized text and image-local boxes from these same pixels; labels are observations, not actionable element IDs.", { ocr: z.boolean().optional() }, this.screenshotSpec);
 
     register<Record<string, never>>("cursor_position", "Pointer position", "Report where the pointer is and which app is in front.", {}, {
       kind: "read",
@@ -1001,20 +1013,26 @@ export class ComputerMcp {
       },
     );
 
-    register<{ region: [number, number, number, number] }>(
+    register<{ region: [number, number, number, number]; ocr?: boolean }>(
       "zoom",
       "Zoom",
       "Capture a region of the main display at full pixel resolution, to read small text.",
-      { region: z.array(z.number().int()).length(4).describe("[x0, y0, x1, y1] in points") },
+      { region: z.array(z.number().int()).length(4).describe("[x0, y0, x1, y1] in points"), ocr: z.boolean().optional() },
       {
         kind: "read",
-        run: async (agentId, { region }, status, settings) => {
+        run: async (agentId, { region, ocr }, status, settings) => {
           const pid = capturedPid(status, settings);
-          const { shot, note } = await this.hidingCapture(agentId, settings, (hide) => engine.zoom(region, pid, hide));
+          let recognized: Content[] = [];
+          const { shot, note } = await this.hidingCapture(agentId, settings, async (hide) => {
+            const shot = await engine.zoom(region, pid, hide);
+            recognized = await this.captureText(shot, ocr);
+            return shot;
+          });
           return {
             content: [
               { type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" },
               { type: "text", text: `Region [${region.join(", ")}], ${shot.width} x ${shot.height} pixels${note}` },
+              ...recognized,
             ],
           };
         },
