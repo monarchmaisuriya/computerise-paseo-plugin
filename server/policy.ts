@@ -2,13 +2,14 @@ import { z } from "zod";
 import { type Mode, type ModeOutcome, type ReviewedChat, modeSchema, type Settings } from "../shared/contracts";
 import { BUILT_IN_BLOCKS, PASEO_BUNDLE_ID } from "../shared/blocks";
 import { readJsonFile, writeJsonFile } from "./json-file";
+import type { DesktopDisplay } from "./displays";
 
 // The mode of an agent the user has not set one for.
 export const DEFAULT_MODE: Mode = "ask";
 
 export type BlockLevel = "none" | "no-input" | "no-view";
 // within lists the bundle ids of the app bundles that contain the app, innermost first.
-export type AppRef = { bundleId: string | null; name: string; within: readonly string[]; pid?: number };
+export type AppRef = { bundleId: string | null; name: string; within: readonly string[]; pid?: number; layout?: DesktopDisplay[] };
 export type Point = { x: number; y: number };
 
 const STRICTNESS: readonly BlockLevel[] = ["none", "no-input", "no-view"];

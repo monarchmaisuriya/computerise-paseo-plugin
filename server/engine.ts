@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { ScreenRecording } from "../shared/contracts";
-import { backgroundResultSchema, backgroundStateSchema, backgroundWindowSchema, offscreenAppSchema, type BackgroundAction, type BackgroundState, type BackgroundWindow, type OffscreenApp } from "./background";
+import { backgroundResultSchema, backgroundStateSchema, backgroundWindowSchema, offscreenAppSchema, windowOperationSchema, windowOperationResultSchema, type WindowOperation, type BackgroundAction, type BackgroundState, type BackgroundWindow, type OffscreenApp } from "./background";
 import type { ScriptName } from "./engine-scripts";
-import { modifierFlags, parseKeyCombo } from "./keys";
+import { modifierFlags, parseCurrentKeyCombo, parseKeyCombo } from "./keys";
 import { perCallScripts, type ScriptRunner } from "./script-host";
+import { desktopDisplaySchema, displayAt, layoutKey, requireCoveredSegment, selectDisplay, type DesktopDisplay } from "./displays";
 
 // The only module that touches macOS. Every call runs a fixed program (no shell); model text
 // reaches it only as one JSON argument.
@@ -61,6 +62,7 @@ const statusSchema = z.object({
   cursor: pointSchema,
   front: z.object({ name: z.string(), bundleId: z.string().nullable(), within: z.array(z.string()), pid: z.number().int() }).nullable(),
   display: displaySchema,
+  displays: z.array(desktopDisplaySchema).min(1).max(64).optional(),
 });
 const windowOwnerSchema = z.object({ pid: z.number().int(), name: z.string(), bundleId: z.string().nullable(), within: z.array(z.string()), layer: z.number() }).nullable();
 const postedSchema = z.object({ posted: z.literal(true) });
@@ -93,10 +95,16 @@ export type ScreenStatus = z.infer<typeof statusSchema>;
 export type Display = z.infer<typeof displaySchema>;
 export type WindowOwner = NonNullable<z.infer<typeof windowOwnerSchema>>;
 // What decides an app's block level: its bundle id and the apps whose bundles contain it.
-export type WindowIdentity = { bundleId: string | null; within: readonly string[]; pid?: number };
+export type WindowIdentity = { bundleId: string | null; within: readonly string[]; pid?: number; layout?: DesktopDisplay[] };
 export type AppInfo = NonNullable<z.infer<typeof appSchema>>;
 export type ScreenWindow = z.infer<typeof screenWindowsSchema>[number];
 export type UiSnapshot = z.infer<typeof snapshotSchema>;
+
+export function activeDisplays(status: ScreenStatus): DesktopDisplay[] {
+  const displays = status.displays ?? [{ ...status.display, id: 1, x: 0, y: 0 }];
+  layoutKey(displays);
+  return displays;
+}
 
 const BUTTON_NUMBER: Record<MouseButton, number> = { left: 0, right: 1, middle: 2 };
 const SCROLL_TICK: Record<ScrollDirection, { dy: number; dx: number }> = {
@@ -205,8 +213,12 @@ export class MacEngine {
     })) };
   }
 
-  async backgroundWindows(): Promise<BackgroundWindow[]> {
-    return (await this.script("background", { kind: "list" }, z.object({ windows: z.array(backgroundWindowSchema) }))).windows;
+  async backgroundWindows(includeOffscreen = false): Promise<BackgroundWindow[]> {
+    return (await this.script("background", { kind: "list", ...(includeOffscreen ? { includeOffscreen } : {}) }, z.object({ windows: z.array(backgroundWindowSchema) }))).windows;
+  }
+
+  manageWindow(window: BackgroundWindow, operation: WindowOperation) {
+    return this.script("background", { kind: "manage", pid: window.pid, windowId: window.id, identity: window, window, operation: windowOperationSchema.parse(operation) }, windowOperationResultSchema);
   }
 
   async offscreenApps(): Promise<OffscreenApp[]> {
@@ -268,9 +280,13 @@ export class MacEngine {
   }
 
   async windowAt(point: Point): Promise<WindowOwner | null> {
-    const { display } = await this.status();
-    requireOnDisplay(point, display);
+    this.requireDesktopPoint(point, await this.status());
     return this.script("windowAt", point, windowOwnerSchema);
+  }
+
+  private requireDesktopPoint(point: Point, status: ScreenStatus, what = "point"): void {
+    if (!status.displays) return requireOnDisplay(point, status.display, what);
+    displayAt(activeDisplays(status), point);
   }
 
   private async controllableDisplay(): Promise<Display> {
@@ -281,34 +297,44 @@ export class MacEngine {
 
   // owners are the apps the caller checked at each point; the script refuses to post if another
   // app's window is there when it runs.
-  private async pointer(input: object, owners: readonly (Point & WindowIdentity)[], end: Point): Promise<void> {
+  private async pointer(input: object, owners: readonly (Point & WindowIdentity)[], end: Point, layout?: DesktopDisplay[]): Promise<void> {
+    const observed = owners.find((owner) => owner.layout)?.layout;
+    if (observed && layoutKey(observed) !== layoutKey(layout ?? [])) throw new Error("Display layout changed since observation; take a fresh screenshot");
     const expect = owners.map(({ x, y, bundleId, within, pid }) => ({ x, y, bundleId, within, ...(pid === undefined ? {} : { pid }) }));
-    requireCursorAt(await this.script("pointer", { ...input, expect }, pointSchema), end);
+    requireCursorAt(await this.script("pointer", { ...input, expect, ...(observed || layout ? { layout: observed ?? layout } : {}) }, pointSchema), end);
   }
 
   async move(point: Point, owner: WindowIdentity): Promise<void> {
-    requireOnDisplay(point, await this.controllableDisplay());
-    await this.pointer({ action: "move", ...point }, [{ ...point, ...owner }], point);
+    const status = await this.status();
+    requireTrusted(status);
+    this.requireDesktopPoint(point, status);
+    await this.pointer({ action: "move", ...point }, [{ ...point, ...owner }], point, status.displays);
   }
 
   async click(point: Point, options: { button: MouseButton; count: number; modifiers: readonly string[] }, owner: WindowIdentity): Promise<void> {
     requireIntIn("click count", options.count, 1, LIMITS.clickCount);
     const flags = modifierFlags(options.modifiers);
-    requireOnDisplay(point, await this.controllableDisplay());
-    await this.pointer({ action: "click", ...point, button: BUTTON_NUMBER[options.button], count: options.count, flags }, [{ ...point, ...owner }], point);
+    const status = await this.status();
+    requireTrusted(status);
+    this.requireDesktopPoint(point, status);
+    await this.pointer({ action: "click", ...point, button: BUTTON_NUMBER[options.button], count: options.count, flags }, [{ ...point, ...owner }], point, status.displays);
   }
 
   async drag(from: Point, to: Point, owners: { from: WindowIdentity; to: WindowIdentity }): Promise<void> {
-    const display = await this.controllableDisplay();
-    requireOnDisplay(from, display, "drag start");
-    requireOnDisplay(to, display, "drag end");
-    await this.pointer({ action: "drag", from, to }, [{ ...from, ...owners.from }, { ...to, ...owners.to }], to);
+    const status = await this.status();
+    requireTrusted(status);
+    this.requireDesktopPoint(from, status, "drag start");
+    this.requireDesktopPoint(to, status, "drag end");
+    requireCoveredSegment(activeDisplays(status), from, to);
+    await this.pointer({ action: "drag", from, to }, [{ ...from, ...owners.from }, { ...to, ...owners.to }], to, status.displays);
   }
 
   async scroll(point: Point, direction: ScrollDirection, amount: number, owner: WindowIdentity): Promise<void> {
     requireIntIn("scroll amount", amount, 1, LIMITS.scrollAmount);
-    requireOnDisplay(point, await this.controllableDisplay());
-    await this.pointer({ action: "scroll", ...point, ...SCROLL_TICK[direction], ticks: amount }, [{ ...point, ...owner }], point);
+    const status = await this.status();
+    requireTrusted(status);
+    this.requireDesktopPoint(point, status);
+    await this.pointer({ action: "scroll", ...point, ...SCROLL_TICK[direction], ticks: amount }, [{ ...point, ...owner }], point, status.displays);
   }
 
   // Bind the observed process too when supplied; another instance of the same app is not the receiver.
@@ -321,13 +347,19 @@ export class MacEngine {
     await this.script("keyboard", { kind: "text", units, receiver, receiverPid }, postedSchema, SCRIPT_TIMEOUT_MS + units.length * MS_PER_TYPED_UNIT);
   }
 
-  async key(combo: string, repeat: number, receiver: string, receiverPid?: number): Promise<void> {
+  async resolveKey(combo: string) {
+    return this.script("resolveKey", parseCurrentKeyCombo(combo), z.object({ code: z.number().int().min(0).max(127), flags: z.number().int().min(0).max(0x1e0000).refine((flags) => (flags & ~0x1e0000) === 0, "Unexpected keyboard modifier bits"), sourceId: z.string().min(1).max(500) }));
+  }
+
+  async key(combo: string, repeat: number, receiver: string, receiverPid?: number, layout: "physical-us" | "current" = "physical-us"): Promise<void> {
     requireIntIn("key repeat", repeat, 1, LIMITS.keyRepeat);
-    const { code, flags } = parseKeyCombo(combo);
+    if (layout !== "physical-us" && layout !== "current") throw new Error("Expected physical-us or current keyboard layout mode");
     requireBundleId(receiver);
     if (receiverPid !== undefined) requireIntIn("receiver process id", receiverPid, 1, 2_147_483_647);
     await this.controllableDisplay();
-    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
+    const resolved = layout === "current" ? await this.resolveKey(combo) : parseKeyCombo(combo);
+    const { code, flags } = resolved;
+    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid, ...("sourceId" in resolved ? { sourceId: resolved.sourceId } : {}) }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
   }
 
   // Brings a running app forward. Callers re-read the screen afterwards: activation is not reliable.
@@ -365,24 +397,34 @@ export class MacEngine {
   // Sent at point size, so a coordinate read off the image is the coordinate to click. With a process
   // id, only that process's windows are shown and the rest of the display is black. Each rectangle
   // in hide (points) is painted black.
-  async screenshot(onlyPid: number | null = null, hide: readonly Rect[] = []): Promise<Capture> {
-    const { display } = await this.status();
-    const region: Region = [0, 0, display.width, display.height];
+  async screenshot(onlyPid: number | null = null, hide: readonly Rect[] = [], displayId?: number): Promise<Capture> {
+    const before = await this.status();
+    const display = selectDisplay(activeDisplays(before), displayId);
+    const region: Region = [display.x, display.y, display.x + display.width, display.y + display.height];
+    const area = displayId === undefined ? ["-m"] : ["-R", `${display.x},${display.y},${display.width},${display.height}`];
     const jpeg =
-      onlyPid !== null ? await this.composeWindows(onlyPid, region, 1, hide) : hide.length > 0 ? await this.captureHiding(["-m"], region, 1, hide) : await this.capture(["-m"], display.width);
+      onlyPid !== null ? await this.composeWindows(onlyPid, region, 1, hide) : hide.length > 0 || displayId !== undefined ? await this.captureHiding(area, region, 1, hide) : await this.capture(area, display.width);
+    if (layoutKey(activeDisplays(await this.status())) !== layoutKey(activeDisplays(before))) throw new Error("Display layout changed during capture; request a fresh screenshot");
     return { jpeg, width: display.width, height: display.height };
   }
 
-  async zoom(region: Region, onlyPid: number | null = null, hide: readonly Rect[] = []): Promise<Capture> {
+  async zoom(region: Region, onlyPid: number | null = null, hide: readonly Rect[] = [], displayId?: number): Promise<Capture> {
     const [x0, y0, x1, y1] = region;
     if (!region.every(Number.isInteger)) throw new Error(`Expected whole-point region coordinates, got [${region.join(", ")}]`);
     if (x0 >= x1 || y0 >= y1) throw new Error(`Expected a region [x0, y0, x1, y1] with x0 < x1 and y0 < y1, got [${region.join(", ")}]`);
-    const { display } = await this.status();
-    requireOnDisplay({ x: x0, y: y0 }, display, "region start");
-    requireOnDisplay({ x: x1 - 1, y: y1 - 1 }, display, "region end");
+    const before = await this.status();
+    const display = selectDisplay(activeDisplays(before), displayId);
+    if (displayId === undefined && !before.displays) {
+      requireOnDisplay({ x: x0, y: y0 }, display, "region start");
+      requireOnDisplay({ x: x1 - 1, y: y1 - 1 }, display, "region end");
+    } else {
+      displayAt([display], { x: x0, y: y0 });
+      displayAt([display], { x: x1 - 1, y: y1 - 1 });
+    }
     const area = ["-R", `${x0},${y0},${x1 - x0},${y1 - y0}`];
     const jpeg =
-      onlyPid !== null ? await this.composeWindows(onlyPid, region, display.scale, hide) : hide.length > 0 ? await this.captureHiding(area, region, display.scale, hide) : await this.capture(area, null);
+      onlyPid !== null ? await this.composeWindows(onlyPid, region, display.scale, hide) : hide.length > 0 || displayId !== undefined ? await this.captureHiding(area, region, display.scale, hide) : await this.capture(area, null);
+    if (layoutKey(activeDisplays(await this.status())) !== layoutKey(activeDisplays(before))) throw new Error("Display layout changed during capture; request a fresh screenshot");
     return { jpeg, width: (x1 - x0) * display.scale, height: (y1 - y0) * display.scale };
   }
 

@@ -13,7 +13,7 @@ import { tempDir } from "./test-temp-dir";
 type Handler = (...args: never[]) => unknown;
 type Row = { agentId: string; row: Record<string, any> };
 
-const TOOLS = ["act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"];
+const TOOLS = ["act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"];
 const other = { excalidraw: { type: "stdio", command: "excalidraw" } };
 const otherApproval = { kind: "mcp", server: "excalidraw", tool: "draw" };
 

@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { BACKGROUND_PROGRAM } from "./background-scripts";
+import { BACKGROUND_NATIVE, BACKGROUND_PROGRAM } from "./background-scripts";
 
 const window = { id: 7, pid: 42, instance: "launch-1", bundleId: "com.apple.TextEdit", within: [], x: 100, y: 100, width: 500, height: 400 };
 const field = { role: "AXTextArea", label: "Document", value: "before", selection: "0:0", frame: [100, 100, 500, 400], secure: false, writable: true, actions: ["AXPress"] };
@@ -13,10 +13,49 @@ function boundary() {
 }
 
 describe("background accessibility boundary", () => {
+  it("manages only the uniquely matched observed window without traversing controls", () => {
+    const b = boundary();
+    const input = { ...b.input, kind: "manage", operation: "minimize" };
+    const native = { ...b.native, manage: (ref: string, pid: number, operation: string) => { b.effects.push([ref, pid, operation]); return { accepted: true, verified: true }; } };
+    expect(runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input })).toEqual({ accepted: true, verified: true });
+    expect(b.effects).toEqual([["root", 42, "minimize"]]);
+  });
+
+  it("refuses lifecycle actions while the human is active in the target app", () => {
+    const b = boundary();
+    const input = { ...b.input, kind: "manage", operation: "minimize" };
+    const native = { ...b.native, userActive: () => true, manage: () => { b.effects.push("minimize"); return { accepted: true, verified: true }; } };
+    expect(() => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input })).toThrow("user is active");
+    expect(b.effects).toEqual([]);
+  });
+
+  it("refuses lifecycle changes after observed geometry changes", () => {
+    const b = boundary();
+    const input = { ...b.input, kind: "manage", operation: "focus", window: { ...window, x: 99 } };
+    const native = { ...b.native, manage: () => { b.effects.push("focus"); return { accepted: true, verified: true }; } };
+    expect(() => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input })).toThrow("window changed");
+    expect(b.effects).toEqual([]);
+  });
   it("edits the exact control without changing foreground or pointer", () => {
     const b = boundary();
     expect(b.run()).toEqual({ accepted: true, foregroundChanged: false, pointerChanged: false });
     expect(b.effects).toEqual([["root", "AXValue", "after"]]);
+  });
+
+  it("uses an explicitly retained exact accessibility reference after minimization", () => {
+    const b = boundary();
+    const input = { ...b.input, kind: "manage", operation: "restore" };
+    const native = { ...b.native, roots: () => [], retainedRoot: () => "retained-exact-root", manage: (ref: string) => { b.effects.push(ref); return { accepted: true, verified: true }; } };
+    expect(runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input })).toEqual({ accepted: true, verified: true });
+    expect(b.effects).toEqual(["retained-exact-root"]);
+  });
+
+  it("never reuses a retained reference for a different process launch", () => {
+    const b = boundary();
+    const input = { ...b.input, kind: "manage", operation: "restore", identity: { ...window, instance: "old-launch" } };
+    const native = { ...b.native, retainedRoot: () => "retained-root", manage: () => { b.effects.push("restore"); return { accepted: true, verified: true }; } };
+    expect(() => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input })).toThrow("process changed");
+    expect(b.effects).toEqual([]);
   });
 
   it("refuses a changed element without mutation", () => {
@@ -140,5 +179,56 @@ describe("background accessibility boundary", () => {
     b.input.action = "show_menu";
     expect(b.run()).toMatchObject({ accepted: true });
     expect(b.effects).toEqual([["root", "AXShowMenu"]]);
+  });
+});
+
+describe("native lifecycle state verification", () => {
+  function adapter() {
+    const changes: unknown[] = [];
+    let minimized = false;
+    let clock = 0;
+    const bridge = {
+      ObjC: { import() {}, bindFunction() {}, unwrap: (value: unknown) => value },
+      Date: { now: () => { clock += 100; return clock; } },
+      $: Object.assign((value: unknown) => value, {
+        AXUIElementPerformAction: () => 0,
+        NSRunningApplication: { runningApplicationWithProcessIdentifier: () => ({ isNil: () => false, activateWithOptions: () => false }) },
+        NSRunLoop: { currentRunLoop: { runUntilDate() {} } },
+        NSDate: { dateWithTimeIntervalSinceNow() {} },
+      }),
+      readAttribute: (_ref: unknown, name: string) => name === "AXMinimized" ? minimized : null,
+      setAttribute: (_ref: unknown, name: string, value: boolean) => { changes.push([name, value]); minimized = value; return 0; },
+    };
+    const program = `${BACKGROUND_NATIVE}\naxAttribute=readAttribute; writable=function(){return false;}; backgroundNative.set=setAttribute; backgroundNative.userActive=function(){return false;}; backgroundNative;`;
+    const native = runInNewContext(program, bridge);
+    return { native, changes, bridge, setMinimized: (value: boolean) => { minimized = value; } };
+  }
+
+  it("reports partial effect when restore succeeds before activation fails", () => {
+    const a = adapter();
+    a.setMinimized(true);
+    expect(() => a.native.manage("exact-window", 42, "focus")).toThrow("window may already have changed");
+    expect(a.changes).toEqual([["AXMinimized", false]]);
+  });
+
+  it("times out read-only verification without repeating the mutation", () => {
+    const a = adapter();
+    a.native.set = (_ref: unknown, name: string, value: boolean) => { a.changes.push([name, value]); return 0; };
+    expect(a.native.manage("exact-window", 42, "minimize")).toEqual({ accepted: true, verified: false });
+    expect(a.changes).toEqual([["AXMinimized", true]]);
+  });
+
+  it("refuses native mutation when human activity is detected at the final boundary", () => {
+    const a = adapter();
+    a.native.userActive = () => true;
+    expect(() => a.native.manage("exact-window", 42, "minimize")).toThrow("user is active");
+    expect(a.changes).toEqual([]);
+  });
+
+  it("drops retained references that no longer belong to current accessibility windows", () => {
+    const a = adapter();
+    a.native.rememberRoot(window, "old-reference");
+    a.native.roots = () => [];
+    expect(a.native.retainedRoot(window)).toBeNull();
   });
 });

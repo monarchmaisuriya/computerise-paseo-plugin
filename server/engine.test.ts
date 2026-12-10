@@ -37,6 +37,7 @@ function fakeMac(
     under?: unknown;
     app?: unknown;
     windowCaptureDenied?: boolean;
+    displays?: unknown;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -55,7 +56,7 @@ function fakeMac(
     const input = JSON.parse(args[4]);
     switch (scriptName(args)) {
       case "status":
-        return JSON.stringify({ trusted: options.trusted ?? true, cursor: { x: 5, y: 5 }, front: options.front ?? { name: "TextEdit", bundleId: "com.apple.TextEdit", pid: 42, within: [] }, display: DISPLAY });
+        return JSON.stringify({ trusted: options.trusted ?? true, cursor: { x: 5, y: 5 }, front: options.front ?? { name: "TextEdit", bundleId: "com.apple.TextEdit", pid: 42, within: [] }, display: DISPLAY, ...(options.displays ? { displays: options.displays } : {}) });
       case "windowAt":
         return JSON.stringify(options.under ?? null);
       case "resolveApp":
@@ -138,6 +139,50 @@ describe("capture text recognition", () => {
   });
 });
 
+describe("display-aware desktop operations", () => {
+  const displays = [{ id: 1, x: 0, y: 0, ...DISPLAY }, { id: 2, x: -1920, y: -200, width: 1920, height: 1080, scale: 1 }];
+
+  it("captures an explicit secondary display at its global origin", async () => {
+    const mac = fakeMac({ displays });
+    expect(await engineOn(mac).screenshot(null, [], 2)).toMatchObject({ width: 1920, height: 1080 });
+    expect(mac.calls.find((call) => call.file === "screencapture")?.args.slice(0, 3)).toEqual(["-x", "-R", "-1920,-200,1920,1080"]);
+  });
+
+  it("uses the selected display scale for zoom and preserves global mask coordinates", async () => {
+    const mac = fakeMac({ displays });
+    expect(await engineOn(mac).zoom([-200, 0, -100, 100], null, [{ x: -190, y: 10, width: 20, height: 20 }], 2)).toMatchObject({ width: 100, height: 100 });
+    const compose = mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "compose");
+    expect(scriptInput(compose!)).toMatchObject({ region: [-200, 0, -100, 100], scale: 1, hide: [{ x: -190, y: 10, width: 20, height: 20 }] });
+  });
+
+  it("allows active negative-origin points and passes layout to the native boundary", async () => {
+    const mac = fakeMac({ displays });
+    await engineOn(mac).move({ x: -100, y: 20 }, OWNER);
+    const pointer = mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "pointer");
+    expect(scriptInput(pointer!)).toMatchObject({ x: -100, y: 20, layout: displays });
+  });
+
+  it("never falls back when an explicit display is absent", async () => {
+    const mac = fakeMac({ displays });
+    await expect(engineOn(mac).screenshot(null, [], 99)).rejects.toThrow("not active");
+    expect(mac.calls.some((call) => call.file === "screencapture")).toBe(false);
+  });
+
+  it("refuses a late layout change rather than replacing an observed pointer layout", async () => {
+    const mac = fakeMac({ displays: [displays[0]] });
+    await expect(engineOn(mac).move({ x: 100, y: 20 }, { ...OWNER, layout: displays })).rejects.toThrow("layout changed since observation");
+    expect(mac.calls.some((call) => call.file === "osascript" && scriptName(call.args) === "pointer")).toBe(false);
+  });
+
+  it("refuses capture when display layout changes during native capture", async () => {
+    const options = { displays };
+    const mac = fakeMac(options);
+    const run: RunFile = async (...args) => { const result = await mac.run(...args); if (args[0] === "screencapture") options.displays = [displays[0]]; return result; };
+    const engine = new MacEngine({ run, scratchDir: tempDir("computerise-displays-") });
+    await expect(engine.screenshot(null, [], 2)).rejects.toThrow("layout changed");
+  });
+});
+
 describe("passing model text to macOS", () => {
   it("sends typed text as one JSON argv entry to a fixed script, so quotes and $(...) are typed, never run", async () => {
     const mac = fakeMac();
@@ -197,6 +242,20 @@ describe("identifying apps", () => {
 });
 
 describe("pointer and keyboard actions", () => {
+  it("binds current-layout resolution to the posted keyboard request", async () => {
+    const calls: { name: string; input: object }[] = [];
+    const engine = new MacEngine({ run: async () => "", scratchDir: tempDir("computerise-current-key-"), scripts: {
+      run: async (name, input) => {
+        calls.push({ name, input });
+        if (name === "status") return JSON.stringify({ trusted: true, cursor: { x: 5, y: 5 }, front: null, display: DISPLAY });
+        if (name === "resolveKey") return '{"code":12,"flags":1048576,"sourceId":"test.layout"}';
+        return '{"posted":true}';
+      },
+    } });
+    await engine.key("cmd+é", 1, "com.apple.TextEdit", 42, "current");
+    expect(calls.find((call) => call.name === "resolveKey")?.input).toEqual({ key: "é", flags: 0x100000 });
+    expect(calls.find((call) => call.name === "keyboard")?.input).toEqual({ kind: "key", code: 12, flags: 0x100000, repeat: 1, receiver: "com.apple.TextEdit", receiverPid: 42, sourceId: "test.layout" });
+  });
   it("carries the checked keyboard process into text and key scripts", async () => {
     const mac = fakeMac();
     const engine = engineOn(mac);

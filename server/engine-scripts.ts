@@ -24,11 +24,27 @@ function runningAppWithin(app) {
   return enclosingBundleIds(ObjC.unwrap(app.bundleURL.path));
 }`;
 
+const DISPLAY_LAYOUT = String.raw`
+function desktopDisplays() {
+  var screens = $.NSScreen.screens, height = screens.objectAtIndex(0).frame.size.height, out = [];
+  for (var i = 0; i < screens.count; i++) {
+    var s = screens.objectAtIndex(i);
+    out.push({ id: Number(ObjC.unwrap(s.deviceDescription.objectForKey('NSScreenNumber'))),
+      x: s.frame.origin.x, y: height - s.frame.origin.y - s.frame.size.height,
+      width: s.frame.size.width, height: s.frame.size.height, scale: s.backingScaleFactor });
+  }
+  return out;
+}
+function displayLayoutKey(displays) {
+  return JSON.stringify({primary:displays[0].id,displays:displays.slice().sort(function(a,b) { return a.id-b.id; })});
+}`;
+
 const status = String.raw`
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ObjC.import('ApplicationServices');
 ${ENCLOSING_APPS}
+${DISPLAY_LAYOUT}
 function run() {
   var p = $.CGEventGetLocation($.CGEventCreate(null));
   var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -45,7 +61,8 @@ function run() {
     trusted: $.AXIsProcessTrusted(),
     cursor: { x: p.x, y: p.y },
     front: front,
-    display: { width: screen.frame.size.width, height: screen.frame.size.height, scale: screen.backingScaleFactor }
+    display: { width: screen.frame.size.width, height: screen.frame.size.height, scale: screen.backingScaleFactor },
+    displays: desktopDisplays()
   });
 }`;
 
@@ -82,6 +99,7 @@ ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ${ENCLOSING_APPS}
 ${WINDOW_OWNER_AT}
+${DISPLAY_LAYOUT}
 function run(argv) {
   var input = JSON.parse(argv[0]);
   return JSON.stringify(windowOwnerAt(input.x, input.y));
@@ -97,6 +115,7 @@ ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ${ENCLOSING_APPS}
 ${WINDOW_OWNER_AT}
+${DISPLAY_LAYOUT}
 var MOVED = 5, DOWN = [1, 3, 25], UP = [2, 4, 26], LEFT_DRAGGED = 6, CLICK_STATE = 1, HID_TAP = 0, LINE_UNITS = 1;
 function post(type, x, y, button, flags, clickState) {
   var e = $.CGEventCreateMouseEvent(null, type, { x: x, y: y }, button);
@@ -107,6 +126,7 @@ function post(type, x, y, button, flags, clickState) {
 }
 function run(argv) {
   var a = JSON.parse(argv[0]);
+  if (a.layout && displayLayoutKey(desktopDisplays()) !== displayLayoutKey(a.layout)) throw new Error('The display layout changed before input; take a fresh screenshot');
   for (var i = 0; i < a.expect.length; i++) {
     var e = a.expect[i], o = windowOwnerAt(e.x, e.y);
     if (o === null || (e.pid !== undefined && o.pid !== e.pid) || o.bundleId !== e.bundleId || JSON.stringify(o.within) !== JSON.stringify(e.within)) {
@@ -157,6 +177,13 @@ function requireReceiver(receiver, receiverPid, done, total, what) {
   if (front !== receiver) throw new Error((front || 'No app') + ' is in front instead of ' + receiver + '; ' + what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : ' presses'));
   if (receiverPid !== undefined && app.processIdentifier !== receiverPid) throw new Error('The foreground process changed instead of ' + receiverPid + '; ' + what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : ' presses'));
 }
+function requireInputSource(expected) {
+  if (expected === undefined) return;
+  ObjC.import('Carbon');
+  var source=$.TISCopyCurrentKeyboardInputSource();
+  var current=ObjC.unwrap(ObjC.castRefToObject($.TISGetInputSourceProperty(source,$.kTISPropertyInputSourceID)));
+  if (current !== expected) throw new Error('Keyboard input source changed; resolve the shortcut again before input');
+}
 function postKey(code, down, flags, unit) {
   var e = $.CGEventCreateKeyboardEvent(null, code, down);
   if (unit !== undefined) {
@@ -179,6 +206,7 @@ function run(argv) {
   } else if (a.kind === 'key') {
     for (var r = 0; r < a.repeat; r++) {
       requireReceiver(a.receiver, a.receiverPid, r, a.repeat, 'key presses');
+      requireInputSource(a.sourceId);
       postKey(a.code, true, a.flags);
       postKey(a.code, false, a.flags);
       delay(0.03);
@@ -416,7 +444,33 @@ function run(argv) {
   return JSON.stringify({ observations: output, cut: cut });
 }`;
 
-export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, offscreenApps, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity, recognizeText } as const;
+const resolveKey = String.raw`
+function run(argv) {
+  ObjC.import('AppKit');
+  ObjC.import('Carbon');
+  var a=JSON.parse(argv[0]);
+  function sourceId() {var s=$.TISCopyCurrentKeyboardInputSource();return ObjC.unwrap(ObjC.castRefToObject($.TISGetInputSourceProperty(s,$.kTISPropertyInputSourceID)));}
+  var activeSource=$.TISCopyCurrentKeyboardInputSource();
+  var sourceType=ObjC.unwrap(ObjC.castRefToObject($.TISGetInputSourceProperty(activeSource,$.kTISPropertyInputSourceType)));
+  if(sourceType!=='TISTypeKeyboardLayout') throw new Error('Current shortcut resolution requires a direct keyboard layout, not a composition input method');
+  var id=sourceId(), found=null;
+  if (a.code !== undefined) found={code:a.code,flags:a.flags,sourceId:id};
+  else {
+    for(var shift=0;shift<2 && found===null;shift++) {
+      for(var code=0;code<128;code++) {
+        var event=$.NSEvent.keyEventWithTypeLocationModifierFlagsTimestampWindowNumberContextCharactersCharactersIgnoringModifiersIsARepeatKeyCode(10,{x:0,y:0},0,0,0,null,'','',false,code);
+        if(event.isNil()) continue;
+        var translated=event.charactersByApplyingModifiers(shift ? 131072 : 0);
+        if(!translated.isNil() && ObjC.unwrap(translated)===a.key) {found={code:code,flags:a.flags | (shift ? 131072 : 0),sourceId:id};break;}
+      }
+    }
+  }
+  if(sourceId()!==id) throw new Error('Keyboard input source changed during shortcut resolution');
+  if(found===null) throw new Error('The active keyboard source cannot resolve this printable shortcut; use explicit physical-us or type text');
+  return JSON.stringify(found);
+}`;
+
+export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, offscreenApps, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity, recognizeText, resolveKey } as const;
 export type ScriptName = keyof typeof SCRIPTS;
 
 // One long-lived osascript that runs the fixed programs above on request, so each call costs about

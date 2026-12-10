@@ -33,6 +33,7 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   verify_window: { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "exists" } },
   wait_window: { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "exists" } },
   list_windows: {},
+  manage_window: { pid: 42, window_id: 7, action: "restore" },
   read_window: { pid: 42, window_id: 7 },
   act_window: { pid: 42, window_id: 7, element: 1, action: "press" },
   screenshot: {},
@@ -156,6 +157,64 @@ describe("the computer MCP endpoint", () => {
     expect(await call(client, "key", { keys: "cmd+s" })).toMatchObject({ isError: false });
     expect(rows).toEqual([]);
     expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
+  });
+
+  it("passes an explicitly selected current keyboard layout without changing default calls", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    expect(await call(client, "key", { keys: "cmd+é", layout: "current" })).toMatchObject({ isError: false });
+    expect(mac.calls.find((entry) => entry.method === "key")?.args).toEqual(["cmd+é", 1, "com.apple.TextEdit", 42, "current"]);
+    expect(rows).toEqual([]);
+  });
+
+  it("reports selected display origin and forwards its exact identity to capture", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }, { id: 2, x: -1920, y: 0, width: 1920, height: 1080, scale: 1 }];
+    expect(await call(client, "screenshot", { display_id: 2 })).toMatchObject({ isError: false, text: expect.stringContaining("global origin (-1920, 0)") });
+    expect(mac.calls.find((entry) => entry.method === "screenshot")?.args).toEqual([null, [], 2]);
+    expect(await call(client, "status")).toMatchObject({ text: expect.stringContaining("id=2 origin=-1920,0") });
+  });
+
+  it("refuses coordinate input after observed display topology changes", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }];
+    await call(client, "screenshot");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 1 }];
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("layout changed") });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+  });
+
+  it("does not let a pointer-position read refresh stale screenshot layout", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }];
+    await call(client, "screenshot");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 1 }];
+    expect(await call(client, "cursor_position")).toMatchObject({ isError: false });
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("layout changed") });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+  });
+
+  it("does not refresh the action's observed layout during a pre-input control read", async () => {
+    const client = await agent("agent-x", "bypass");
+    const layout = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }];
+    mac.screen.displays = layout;
+    await call(client, "screenshot");
+    mac.engine.uiSnapshot = async () => { mac.screen.displays = [{ ...layout[0], scale: 1 }]; return { elements: [], cut: false }; };
+    mac.engine.click = async (_point, _options, owner) => {
+      expect(owner.layout).toEqual(layout);
+      throw new Error("Display layout changed since observation");
+    };
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("layout changed") });
+  });
+
+  it("refuses a display-layout change during capture OCR before disclosing the image", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }];
+    mac.engine.recognizeCapture = async () => { mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 1 }]; return { cut: false, observations: [{ text: "stale-layout-text", confidence: 1, frame: [0, 0, 10, 10] }] }; };
+    const result = await call(client, "screenshot", { ocr: true });
+    expect(result).toMatchObject({ isError: true, text: expect.stringContaining("layout changed") });
+    expect(result.text).not.toContain("stale-layout-text");
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
   });
 
   it("recognizes exactly the returned screenshot bytes only when requested", async () => {
@@ -297,6 +356,49 @@ describe("the computer MCP endpoint", () => {
   });
 
   describe("background windows", () => {
+    it("performs explicit window lifecycle actions through current Bypass policy", async () => {
+      const client = await agent("agent-x", "bypass");
+      expect(await call(client, "manage_window")).toMatchObject({ isError: false, text: expect.stringContaining('"verified":true') });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toHaveLength(1);
+      expect(mac.calls.filter((entry) => ["click", "key", "type", "activate"].includes(entry.method))).toEqual([]);
+    });
+
+    it("requires Ask approval before changing an exact window", async () => {
+      const client = await agent("agent-x", "ask");
+      const pending = call(client, "manage_window");
+      const { row } = await nextRow(1);
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
+      approvals.answer(row.requestId, "agent-x", true);
+      expect(await pending).toMatchObject({ isError: false });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toHaveLength(1);
+    });
+
+    it("refuses lifecycle input when the observed window changes during approval", async () => {
+      const client = await agent("agent-x", "ask");
+      const pending = call(client, "manage_window");
+      const { row } = await nextRow(1);
+      mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], instance: "new-launch" }];
+      approvals.answer(row.requestId, "agent-x", true);
+      expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("changed while waiting") });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
+    });
+
+    it("enforces saved window scope for explicit lifecycle input", async () => {
+      const client = await agent("agent-x", "auto");
+      await workflows.setScope("agent-x", { apps: [] });
+      expect(await call(client, "manage_window")).toMatchObject({ isError: true, text: expect.stringContaining("allowed scope") });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
+    });
+
+    it("refuses lifecycle input when human activity arrives while approval waits", async () => {
+      const client = await agent("agent-x", "ask");
+      const pending = call(client, "manage_window");
+      const { row } = await nextRow(1);
+      mac.engine.humanActivity = async () => ({ pid: 42, idleSeconds: 0.1 });
+      approvals.answer(row.requestId, "agent-x", true);
+      expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("user is active") });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
+    });
     it("refuses expired text observations before reading field contents", async () => {
       const client = await agent("agent-x", "bypass");
       await call(client, "read_window");
@@ -922,6 +1024,7 @@ describe("the computer MCP endpoint", () => {
           "Screen Recording: not checked yet; the user can check it in the Computer panel",
           "Working app: none; take a screenshot or ui_snapshot first",
           "Element numbers: none; call ui_snapshot",
+          "Displays (global points): id=1 origin=0,0 size=1512x982 scale=2",
         ].join("\n"),
       );
       expect(mac.calls.map((entry) => entry.method)).toEqual(["status"]);

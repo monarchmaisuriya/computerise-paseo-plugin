@@ -1,4 +1,5 @@
 import type { ScreenWindow, UiSnapshot, WindowOwner } from "./engine";
+import type { DesktopDisplay } from "./displays";
 import type { Engine } from "./mcp";
 import type { BackgroundState, BackgroundWindow, OffscreenApp } from "./background";
 
@@ -18,6 +19,7 @@ export function owner(app: { name: string; bundleId: string; pid: number; within
 export function fakeEngine() {
   const screen = {
     trusted: true,
+    displays: undefined as DesktopDisplay[] | undefined,
     cursor: { x: 500, y: 500 },
     front: TEXTEDIT as { name: string; bundleId: string | null; pid: number; within: string[] } | null,
     under: owner(TEXTEDIT) as WindowOwner | null,
@@ -33,6 +35,7 @@ export function fakeEngine() {
   const record = (method: string) => async (...args: unknown[]) => void calls.push({ method, args });
   const engine: Engine = {
     backgroundWindows: async () => screen.backgroundWindows,
+    manageWindow: async (...args) => { calls.push({ method: "manageWindow", args }); return { accepted: true, verified: true }; },
     offscreenApps: async () => screen.offscreenApps,
     backgroundRead: async (window): Promise<BackgroundState> => ({ window, elements: screen.elements.map((element) => ({ ...element, identifier: null, enabled: true, expanded: null, fingerprint: null, truncated: false, selection: null, secure: false, writable: true, actions: ["AXPress"] })), cut: false, offset: 0, includeMenus: false }),
     backgroundAct: async (...args) => { calls.push({ method: "backgroundAct", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
@@ -43,7 +46,7 @@ export function fakeEngine() {
     status: async () => {
       calls.push({ method: "status", args: [] });
       if (screen.statusError) throw new Error(screen.statusError);
-      return { trusted: screen.trusted, cursor: screen.cursor, front: screen.front, display: { width: 1512, height: 982, scale: 2 } };
+      return { trusted: screen.trusted, cursor: screen.cursor, front: screen.front, display: { width: 1512, height: 982, scale: 2 }, ...(screen.displays ? { displays: screen.displays } : {}) };
     },
     windowAt: async (point) => {
       calls.push({ method: "windowAt", args: [point] });
@@ -71,12 +74,12 @@ export function fakeEngine() {
       calls.push({ method: "onScreenWindows", args: [] });
       return screen.windows;
     },
-    screenshot: async (onlyPid = null, hide = []) => {
-      calls.push({ method: "screenshot", args: [onlyPid, hide] });
+    screenshot: async (onlyPid = null, hide = [], displayId) => {
+      calls.push({ method: "screenshot", args: displayId === undefined ? [onlyPid, hide] : [onlyPid, hide, displayId] });
       return { jpeg: Buffer.from("jpeg"), width: 1512, height: 982 };
     },
-    zoom: async (region, onlyPid = null, hide = []) => {
-      calls.push({ method: "zoom", args: [region, onlyPid, hide] });
+    zoom: async (region, onlyPid = null, hide = [], displayId) => {
+      calls.push({ method: "zoom", args: displayId === undefined ? [region, onlyPid, hide] : [region, onlyPid, hide, displayId] });
       return { jpeg: Buffer.from("zoomed"), width: 200, height: 200 };
     },
     screenRecording: () => screen.screenRecording,

@@ -137,6 +137,47 @@ describe.runIf(process.env.COMPUTERISE_LIVE === "1")("the engine on this Mac", (
     await expect(engine.key("Return", 1, front!.bundleId!, wrongPid)).rejects.toThrow("key presses stopped after 0 of 1 presses");
   });
 
+  it("resolves a current-layout printable shortcut without posting keys", async () => {
+    const result = await engine.resolveKey("cmd+a");
+    expect(result.code).toBeGreaterThanOrEqual(0);
+    expect(result.code).toBeLessThanOrEqual(127);
+    expect(result.flags & 0x100000).toBe(0x100000);
+    expect(result.sourceId.length).toBeGreaterThan(0);
+  });
+
+  it("captures an explicit primary display with decoded dimensions matching its logical geometry", async () => {
+    const status = await engine.status();
+    const display = status.displays?.[0];
+    expect(display).toBeDefined();
+    const shot = await engine.screenshot(null, [], display!.id);
+    const file = join(tempDir("computerise-display-image-"), "display.jpg");
+    await writeFile(file, shot.jpeg);
+    const source = "ObjC.import('AppKit'); function run(argv) { var r=$.NSBitmapImageRep.imageRepWithData($.NSData.dataWithContentsOfFile(argv[0])); return JSON.stringify({width:Number(r.pixelsWide),height:Number(r.pixelsHigh)}); }";
+    const { stdout } = await promisify(execFile)("osascript", ["-l", "JavaScript", "-e", source, file]);
+    expect(JSON.parse(stdout)).toEqual({ width: display!.width, height: display!.height });
+    expect({ width: shot.width, height: shot.height }).toEqual({ width: display!.width, height: display!.height });
+    const zoomed = await engine.zoom([display!.x, display!.y, display!.x + 80, display!.y + 60], null, [], display!.id);
+    const zoomFile = join(tempDir("computerise-display-zoom-"), "zoom.jpg");
+    await writeFile(zoomFile, zoomed.jpeg);
+    const zoomDimensions = await promisify(execFile)("osascript", ["-l", "JavaScript", "-e", source, zoomFile]);
+    expect(JSON.parse(zoomDimensions.stdout)).toEqual({ width: 80 * display!.scale, height: 60 * display!.scale });
+  });
+
+  it("composites negative-origin masks into the correct scaled image pixels", async () => {
+    const root = tempDir("computerise-display-mask-");
+    const input = join(root, "white.png"), output = join(root, "masked.jpg");
+    const makeWhite = "ObjC.import('AppKit'); function run(argv) { var i=$.NSImage.alloc.initWithSize({width:100,height:100}); i.lockFocus; $.NSColor.whiteColor.setFill; $.NSRectFill({origin:{x:0,y:0},size:{width:100,height:100}}); i.unlockFocus; var r=$.NSBitmapImageRep.imageRepWithData(i.TIFFRepresentation); r.representationUsingTypeProperties($.NSBitmapImageFileTypePNG,$.NSDictionary.dictionary).writeToFileAtomically(argv[0],true); }";
+    await promisify(execFile)("osascript", ["-l", "JavaScript", "-e", makeWhite, input]);
+    await host.run("compose", { region: [-100, -50, 0, 50], scale: 2, out: output, layers: [{ file: input, x: -100, y: -50, width: 100, height: 100 }], hide: [{ x: -110, y: -60, width: 60, height: 60 }] }, 10000);
+    const dimensions = "ObjC.import('AppKit'); function run(argv) {var r=$.NSBitmapImageRep.imageRepWithData($.NSData.dataWithContentsOfFile(argv[0]));return JSON.stringify([Number(r.pixelsWide),Number(r.pixelsHigh)]);}";
+    const decoded = await promisify(execFile)("osascript", ["-l", "JavaScript", "-e", dimensions, output]);
+    expect(JSON.parse(decoded.stdout)).toEqual([200, 200]);
+    const inside = await promisify(execFile)("osascript", ["-l", "JavaScript", "-e", PIXEL, JSON.stringify({ file: output, x: 20, y: 20 })]);
+    const outside = await promisify(execFile)("osascript", ["-l", "JavaScript", "-e", PIXEL, JSON.stringify({ file: output, x: 160, y: 160 })]);
+    expect(Math.max(...JSON.parse(inside.stdout))).toBeLessThan(0.05);
+    expect(Math.min(...JSON.parse(outside.stdout))).toBeGreaterThan(0.95);
+  });
+
   // Element numbers are positions in this list, so a settled window must list its controls in the
   // same order after a pause, as between a ui_snapshot and an action. A window that just opened can
   // still add controls (TextEdit adds a group at the end), so the check starts once two reads in a

@@ -14,6 +14,10 @@ New agents receive the computer tools when they are created. Agents created befo
 
 ## Safety and data
 
+Development window management explicitly requests restore, minimize or focus for an exact process/window. Background control never silently falls back to it. Extra off-screen discovery is app-dependent; a listed surface may be unavailable to accessibility. Minimized restore requires a retained, revalidated exact window reference in the current native host. Accepted state requests and verified outcomes are separate; no global pointer/key fallback is added.
+
+Development display support allows an explicit display ID on screenshot/zoom requests and reports global coordinate origins through status and capture text. Existing primary-display defaults remain. Layout changes require fresh observations; masking and scope rules remain enforced. Physical multi-display input validation is incomplete and is not advertised as verified universal coverage.
+
 Optional text recognition on screenshots and zooms processes the same authorized image with Apple's local Vision framework. Returned text and image-local bounding boxes go to the model provider with the screenshot; they are observations, not verified controls or actions. Recognition uses a bounded private temporary image, removed after processing, and errors do not retain recognized text. Calls without recognition remain unchanged. Accuracy is not guaranteed and duplicate text is not automatically selected.
 
 Keyboard input supports function keys F1-F20, Help, keypad keys and shifted US ANSI symbols, including Command-plus. Physical shortcuts use the US layout; Unicode text uses the separate typing tool. Automatic mode still asks for Command, Control and Option shortcuts; Bypass does not.
