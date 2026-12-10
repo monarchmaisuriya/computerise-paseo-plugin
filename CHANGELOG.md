@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.0] - 2026-12-10
+
+- Expand physical keyboard support to shifted US ANSI symbols (including literal plus and Command-plus), F13-F20, Help and keypad keys. Automatic-mode shortcut approval rules remain unchanged.
+
+- Preserve the observed process for foreground typing and key presses, checking it before every character or repeated press. Another process with the same app bundle no longer silently receives the remaining input.
+- Apply the background observation lifetime and exclusive screen lease to text-range reads. Expired observations and changed lease turns return no field contents.
+- Correct agent guidance: Bypass ignores saved app/window restrictions and app blocks, but retains human withdrawal, target checks, limits and macOS permissions. Unsupported background operations remain unsupported; uncertain input is never automatically repeated.
+
 ## [0.15.0] - 2026-12-10
 - `list_windows` names running apps with no window on this desktop (another desktop, minimised or hidden), and says `open_app` brings them forward; it also says how many apps the block list hides. Before, an app on another desktop was silently missing, and agents read that as blocked and never asked for approval.
 

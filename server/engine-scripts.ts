@@ -150,11 +150,12 @@ const keyboard = String.raw`
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 var HID_TAP = 0;
-function requireReceiver(receiver, done, total, what) {
+function requireReceiver(receiver, receiverPid, done, total, what) {
   $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.001));
   var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
   var front = app.isNil() ? null : (ObjC.unwrap(app.bundleIdentifier) || null);
   if (front !== receiver) throw new Error((front || 'No app') + ' is in front instead of ' + receiver + '; ' + what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : ' presses'));
+  if (receiverPid !== undefined && app.processIdentifier !== receiverPid) throw new Error('The foreground process changed instead of ' + receiverPid + '; ' + what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : ' presses'));
 }
 function postKey(code, down, flags, unit) {
   var e = $.CGEventCreateKeyboardEvent(null, code, down);
@@ -170,14 +171,14 @@ function run(argv) {
   var a = JSON.parse(argv[0]);
   if (a.kind === 'text') {
     for (var i = 0; i < a.units.length; i++) {
-      requireReceiver(a.receiver, i, a.units.length, 'typing');
+      requireReceiver(a.receiver, a.receiverPid, i, a.units.length, 'typing');
       postKey(0, true, 0, a.units[i]);
       postKey(0, false, 0, a.units[i]);
       delay(0.01);
     }
   } else if (a.kind === 'key') {
     for (var r = 0; r < a.repeat; r++) {
-      requireReceiver(a.receiver, r, a.repeat, 'key presses');
+      requireReceiver(a.receiver, a.receiverPid, r, a.repeat, 'key presses');
       postKey(a.code, true, a.flags);
       postKey(a.code, false, a.flags);
       delay(0.03);

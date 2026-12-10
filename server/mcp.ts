@@ -238,6 +238,14 @@ export class ComputerMcp {
     }
     return epoch;
   }
+  private requireFreshBackground(agentId: string, state: BackgroundState | undefined, pid: number, windowId: number): BackgroundState {
+    if (!state || state.window.pid !== pid || state.window.id !== windowId) throw new Refusal("Call read_window for this exact window before acting or reading text");
+    if (Date.now() - (this.backgroundReadAt.get(agentId) ?? 0) > 120_000) {
+      this.clearBackground(agentId);
+      throw new Refusal("The background observation expired; call read_window again");
+    }
+    return state;
+  }
   revoke(agentId: string): void {
     this.operationEpochs.set(agentId, ++this.lastEpoch);
     this.clearBackground(agentId);
@@ -468,7 +476,7 @@ export class ComputerMcp {
     if (after.front?.pid !== front?.pid || after.front?.bundleId !== front?.bundleId) throw new Refusal("The screen changed while reading; try again");
     // Input goes where the agent chose to look or what it opened; an automatic read after an action
     // (for example while an app opened by open_app is still launching) never redirects it.
-    if (front && !afterAction) this.options.lease.setWorkingApp(agentId, { bundleId: front.bundleId, name: front.name, within: front.within });
+    if (front && !afterAction) this.options.lease.setWorkingApp(agentId, { bundleId: front.bundleId, name: front.name, within: front.within, pid: front.pid });
     result.accepted?.();
     return { content: result.content, target: front?.bundleId ?? null };
   }
@@ -780,13 +788,14 @@ export class ComputerMcp {
     };
     register<{ pid: number; window_id: number; element: number; range: number[] }>("read_text_range", "Read a field text range", "Read 1 to 2000 UTF-16 units from an observed field, comparing its full-value fingerprint. No mutation or foreground fallback.", { ...windowInput, element: z.number().int().min(1).max(2000), range: z.array(z.number().int().min(0).max(1000000)).length(2) }, {
       kind: "pause", run: async (args, agentId, context) => {
-        const state = this.backgroundStates.get(agentId);
-        if (!state || state.window.pid !== args.pid || state.window.id !== args.window_id) throw new Refusal("Call read_window for the exact window first");
+        const state = this.requireFreshBackground(agentId, this.backgroundStates.get(agentId), args.pid, args.window_id);
+        const turn = lease.take(agentId);
         const generation = this.backgroundGeneration;
         this.requireWindowScope(agentId, state.window);
         const result = await engine.backgroundText(state, args.element, args.range);
         const finalSettings = await this.options.settings();
         this.requireRunning(agentId); this.requireWindowScope(agentId, state.window);
+        this.requireTurn(agentId, turn);
         if (context.signal?.aborted || generation !== this.backgroundGeneration || context.epoch !== this.epochOf(agentId) || this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("Text access was revoked");
         return textContent(JSON.stringify(result));
       },
@@ -897,9 +906,7 @@ export class ComputerMcp {
       kind: "action", background: true, needsWorkingApp: false,
       expected: (args) => args.expected,
       target: async (agentId, args, _working, planned) => {
-        const state = planned?.background ?? this.backgroundStates.get(agentId);
-        if (!state || state.window.pid !== args.pid || state.window.id !== args.window_id) throw new Refusal("Call read_window for this exact window before acting");
-        if (Date.now() - (this.backgroundReadAt.get(agentId) ?? 0) > 120_000) throw new Refusal("The background observation expired; call read_window again");
+        const state = this.requireFreshBackground(agentId, planned?.background ?? this.backgroundStates.get(agentId), args.pid, args.window_id);
         if (!state.elements[args.element - 1]) throw new Refusal("The element is not in your latest read_window");
         if (["set_value", "insert_text", "replace_range"].includes(args.action) && (args.text === undefined || (args.action === "insert_text" && args.text.length === 0))) throw new Refusal("Text is required for this background edit");
         if (["select_text", "replace_range"].includes(args.action) && !args.range) throw new Refusal("A text range is required for this action");
@@ -952,10 +959,14 @@ export class ComputerMcp {
       return { apps: [app], point, element: expected, live: liveRead };
     };
     // Keyboard input goes to the front app; before approval that is meant to be the working app.
-    const keyboardTarget = async (_agentId: string, _args: unknown, working: AppRef | null, planned: Target | null): Promise<Target> => {
-      if (planned === null) return { apps: working ? [working] : [], point: null, element: null };
+    const keyboardTarget = async (agentId: string, _args: unknown, working: AppRef | null, planned: Target | null): Promise<Target> => {
+      if (planned === null && working?.pid !== undefined) return { apps: [working], point: null, element: null };
+      if (planned === null && working) await this.bringForward(working);
       const front = (await engine.status()).front;
-      return { apps: front ? [{ bundleId: front.bundleId, name: front.name, within: front.within }] : [], point: null, element: null };
+      const app = front ? { bundleId: front.bundleId, name: front.name, within: front.within, pid: front.pid } : null;
+      if (planned === null && working && app?.bundleId !== working.bundleId) throw new Refusal("The working app changed; take a new screenshot");
+      if (planned === null && app) lease.setWorkingApp(agentId, app);
+      return { apps: app ? [app] : [], point: null, element: null };
     };
 
     register<Record<string, never>>(
@@ -1110,14 +1121,14 @@ export class ComputerMcp {
       needsWorkingApp: true,
       target: keyboardTarget,
       describe: ({ text }) => `type ${shownText(text)}`,
-      act: ({ text }, { apps: [app] }) => engine.type(text, receiverId(app)),
+      act: ({ text }, { apps: [app] }) => engine.type(text, receiverId(app), app.pid),
       chars: ({ text }) => text.length,
     });
 
     register<{ keys: string; repeat?: number }>(
       "key",
       "Key press",
-      "Press a key combination in the app you are working in, like Return, Tab, cmd+s, ctrl+Page_Down.",
+      "Press a physical US-layout key combination in the app you are working in: Return, Tab, cmd+s, cmd++ (Command-plus), ctrl+Page_Down, F1-F20, Help or keypad names such as KP_Enter and KP_Add. Shifted symbols add Shift. Use type for Unicode text.",
       { keys: z.string().min(1).max(50), repeat: z.number().int().min(1).max(LIMITS.keyRepeat).optional(), screenshot: screenshotAfter },
       {
         kind: "action",
@@ -1125,7 +1136,7 @@ export class ComputerMcp {
         target: keyboardTarget,
         alwaysAsks: ({ keys }) => canBeGlobalShortcut(keys),
         describe: ({ keys, repeat = 1 }) => `press ${keys}${repeat > 1 ? ` x${repeat}` : ""}`,
-        act: ({ keys, repeat = 1 }, { apps: [app] }) => engine.key(keys, repeat, receiverId(app)),
+        act: ({ keys, repeat = 1 }, { apps: [app] }) => engine.key(keys, repeat, receiverId(app), app.pid),
       },
     );
 

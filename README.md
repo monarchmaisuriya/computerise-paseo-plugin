@@ -6,7 +6,7 @@ Requires Paseo 0.20.2 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.15.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.16.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -90,6 +90,12 @@ Choose **Bypass approvals** in the Computer panel or workspace header, or use `/
 Stop, pause, cancellation, caller identity, the exclusive screen lease, rate limits, macOS permissions and exact-target checks remain enforced. Bypass ignores built-in/user app blocks, hidden-app rules and saved app/window restrictions, including Paseo permission controls and signed-in sensitive apps. Visible content returned to the agent goes to its model provider. Only use Bypass for an agent you trust. Changing Bypass to a lower mode interrupts its running input and rechecks queued shortcuts.
 
 The panel distinguishes missing permissions from readiness, includes background agents across every list page, names the controlling agent, and labels screenshots as historical rather than live. Action results distinguish sending input from verifying the intended effect. Pointer input checks the process as well as the app immediately before posting; typing checks the foreground receiver before every character. Foreground input is still global and a nonactivating panel may receive keys without becoming the front app. This is not background window control.
+
+### Keyboard coverage and target checks
+
+`key` supports F1-F20, Help, keypad names (`KP_Enter`, `KP_Add`, `KP_Subtract`, `KP_Multiply`, `KP_Divide`, `KP_Decimal`, `KP_Equal`, `KP_Clear`, `KP_0` through `KP_9`), and shifted US ANSI symbols. Use `cmd++` or `cmd+plus` for Command-plus. These remain physical US-layout key presses; use `type` for Unicode text. Command, Control and Option combinations still require approval in Automatic mode, but not in Bypass.
+
+Foreground typing and key presses retain the observed process ID and recheck it before each character or repeated press. A different process of the same app requires a new observation. This does not bind global keyboard input to one window, and process IDs can be reused after a process exits. Background text-range reads share the 120-second observation lifetime and one-agent screen lease; expired or revoked reads return no field text. These checks apply in Bypass too. Inspect uncertain outcomes before repeating input.
 
 ### Rollback from Bypass
 

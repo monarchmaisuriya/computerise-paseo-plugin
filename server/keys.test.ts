@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { modifierFlags, parseKeyCombo } from "./keys";
+import { canBeGlobalShortcut, modifierFlags, parseKeyCombo } from "./keys";
 
 describe("reading a key combination", () => {
+  it.each([
+    ["+", 24, 0x20000], ["cmd++", 24, 0x120000], ["cmd+plus", 24, 0x120000],
+    ["_", 27, 0x20000], ["?", 44, 0x20000], ["!", 18, 0x20000],
+    ["ctrl+{", 33, 0x60000], ["option+~", 50, 0xa0000],
+    ["F13", 105, 0], ["F20", 90, 0], ["KP_Enter", 76, 0],
+    ["KP_Add", 69, 0], ["KP_9", 92, 0], ["Help", 114, 0],
+  ])("supports the extended desktop key %s", (combo, code, flags) => {
+    expect(parseKeyCombo(combo)).toEqual({ code, flags });
+  });
+
+  it("keeps extended modifier shortcuts subject to Automatic approval", () => {
+    expect(canBeGlobalShortcut("cmd++")).toBe(true);
+    expect(canBeGlobalShortcut("ctrl+KP_Enter")).toBe(true);
+    expect(canBeGlobalShortcut("+")).toBe(false);
+    expect(() => parseKeyCombo("cmd+++ ")).toThrow();
+    expect(() => parseKeyCombo("F21")).toThrow("Unknown key");
+  });
   it("turns xdotool-style names into a macOS key code and modifier flags", () => {
     expect(parseKeyCombo("cmd+shift+t")).toEqual({ code: 17, flags: 0x100000 | 0x20000 });
     expect(parseKeyCombo("Return")).toEqual({ code: 36, flags: 0 });

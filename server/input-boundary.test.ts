@@ -3,6 +3,28 @@ import { describe, expect, it } from "vitest";
 import { SCRIPTS } from "./engine-scripts";
 
 describe("the fixed input scripts at the macOS boundary", () => {
+  it.each(["text", "key"])("stops %s when another process of the same app comes forward", (kind) => {
+    const posts: unknown[] = [];
+    let reads = 0;
+    const context = {
+      ObjC: { import() {}, unwrap: (value: unknown) => value },
+      Ref: () => ({}),
+      delay() {},
+      $: {
+        NSRunLoop: { currentRunLoop: { runUntilDate() {} } },
+        NSDate: { dateWithTimeIntervalSinceNow() {} },
+        NSWorkspace: { sharedWorkspace: { get frontmostApplication() { reads += 1; return { isNil: () => false, bundleIdentifier: "com.apple.TextEdit", processIdentifier: reads === 1 ? 42 : 99 }; } } },
+        CGEventCreateKeyboardEvent: () => ({}),
+        CGEventKeyboardSetUnicodeString() {},
+        CGEventSetFlags() {},
+        CGEventPost: (...args: unknown[]) => posts.push(args),
+      },
+      input: { kind, units: [65, 66, 67], code: 0, flags: 0, repeat: 3, receiver: "com.apple.TextEdit", receiverPid: 42 },
+    };
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nrun([JSON.stringify(input)]);`, context)).toThrow("stopped after 1 of 3");
+    expect(posts).toHaveLength(2);
+  });
+
   it("posts no pointer events when the process changes within the same bundle", () => {
     const posts: unknown[] = [];
     const script = `${SCRIPTS.pointer}\nwindowOwnerAt = function () { return { pid: 99, bundleId: 'com.apple.TextEdit', within: [] }; };\nrun([JSON.stringify(input)]);`;

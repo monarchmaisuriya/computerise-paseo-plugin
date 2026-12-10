@@ -12,6 +12,20 @@ const KEY_CODES = new Map<string, number>([
   ["pagedown", 121], ["left", 123], ["right", 124], ["down", 125], ["up", 126],
   ["f1", 122], ["f2", 120], ["f3", 99], ["f4", 118], ["f5", 96], ["f6", 97], ["f7", 98], ["f8", 100],
   ["f9", 101], ["f10", 109], ["f11", 103], ["f12", 111],
+  ["f13", 105], ["f14", 107], ["f15", 113], ["f16", 106], ["f17", 64], ["f18", 79],
+  ["f19", 80], ["f20", 90], ["help", 114],
+  ["kpdecimal", 65], ["kpmultiply", 67], ["kpadd", 69], ["kpclear", 71],
+  ["kpdivide", 75], ["kpenter", 76], ["kpsubtract", 78], ["kpequal", 81],
+  ["kp0", 82], ["kp1", 83], ["kp2", 84], ["kp3", 85], ["kp4", 86],
+  ["kp5", 87], ["kp6", 88], ["kp7", 89], ["kp8", 91], ["kp9", 92],
+]);
+
+// Shifted US ANSI symbols are physical key presses, not Unicode text insertion.
+const SHIFTED_KEYS = new Map<string, string>([
+  ["!", "1"], ["@", "2"], ["#", "3"], ["$", "4"], ["%", "5"], ["^", "6"],
+  ["&", "7"], ["*", "8"], ["(", "9"], [")", "0"], ["_", "-"], ["+", "="],
+  ["plus", "="], ["{", "["], ["}", "]"], ["|", "\\"], [":", ";"], ['"', "'"],
+  ["<", ","], [">", "."], ["?", "/"], ["~", "`"],
 ]);
 
 // CGEventFlags masks.
@@ -45,11 +59,16 @@ export function modifierFlags(names: readonly string[]): number {
 
 // "cmd+shift+t": every part before the last is a modifier, the last is the key.
 export function parseKeyCombo(combo: string): KeyCombo {
-  const parts = combo.split("+");
+  const trimmed = combo.trim();
+  const literalPlus = trimmed === "+" || trimmed.endsWith("++");
+  const parts = literalPlus ? [...(trimmed === "+" ? [] : trimmed.slice(0, -2).split("+")), "+"] : trimmed.split("+");
   const keyName = parts.pop() ?? "";
-  const code = KEY_CODES.get(normalise(keyName));
+  const normalised = normalise(keyName);
+  // Preserve the literal underscore before normalising xdotool's separators.
+  const shifted = SHIFTED_KEYS.get(keyName === "_" ? "_" : normalised);
+  const code = KEY_CODES.get(shifted ?? normalised);
   if (code === undefined) throw new Error(`Unknown key "${keyName}" in "${combo}"; use names like a, Return, Tab, Escape, Page_Down, F5`);
-  return { code, flags: modifierFlags(parts) };
+  return { code, flags: modifierFlags(parts) | (shifted === undefined ? 0 : SHIFT) };
 }
 
 // cmd, ctrl, or option combos can be another app's global shortcut, which macOS hands to that app

@@ -129,6 +129,14 @@ describe.runIf(process.env.COMPUTERISE_LIVE === "1")("the engine on this Mac", (
     await expect(engine.type("x", "com.example.not-in-front")).rejects.toThrow("is in front instead of com.example.not-in-front; typing stopped after 0 of 1 characters");
   });
 
+  it("refuses process-bound text and keys through the native bridge before posting input", async () => {
+    const front = (await engine.status()).front;
+    expect(front?.bundleId).toBeTruthy();
+    const wrongPid = front!.pid === 1 ? 2 : 1;
+    await expect(engine.type("x", front!.bundleId!, wrongPid)).rejects.toThrow("typing stopped after 0 of 1 characters");
+    await expect(engine.key("Return", 1, front!.bundleId!, wrongPid)).rejects.toThrow("key presses stopped after 0 of 1 presses");
+  });
+
   // Element numbers are positions in this list, so a settled window must list its controls in the
   // same order after a pause, as between a ui_snapshot and an action. A window that just opened can
   // still add controls (TextEdit adds a group at the end), so the check starts once two reads in a
