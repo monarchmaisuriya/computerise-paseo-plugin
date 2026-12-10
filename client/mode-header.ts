@@ -2,7 +2,6 @@ import type { PluginButton, PluginButtonContentProps, PluginButtonRegistration, 
 import { createElement } from "react";
 import { modeSchema, panelStatusRpc, setReviewedModesRpc, type Mode } from "../shared/contracts";
 import { MODE_LABELS } from "../shared/modes";
-import type { ApprovalNotices } from "./approval-notices";
 import { modeCoverage, sameCoverage, type ModeReview, type ModeReviewController } from "./mode-coverage";
 import { ModeCoverageReview } from "./mode-review";
 
@@ -19,8 +18,8 @@ type Chat = { id: string; workspaceId: string; title: string };
 
 // Paseo gives a header button its workspace but not the chat in front, so the header sets the mode
 // of every chat in the workspace that has the computer tools. One 2-second poll keeps each
-// workspace's button current and raises a notice for each approval waiting on the user.
-export function contributeModeHeader(client: PluginClientContext, notices: ApprovalNotices) {
+// workspace's button current.
+export function contributeModeHeader(client: PluginClientContext) {
   const buttons = new Map<string, Shown>();
   const chats = new Map<string, Chat>();
   const lifetime = new AbortController();
@@ -125,7 +124,6 @@ export function contributeModeHeader(client: PluginClientContext, notices: Appro
       if (existing.shown !== drawn) existing.registration.update({ title: button.title, label: button.label, behavior: button.behavior });
       existing.shown = drawn;
     }
-    notices.update(status.pending, (agentId) => chats.get(agentId)?.title ?? agentId);
   };
   // Refreshes run every 2 seconds, so a lost connection is reported once, not on every attempt.
   function refreshNow() {

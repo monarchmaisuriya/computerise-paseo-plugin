@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.15.0] - 2026-12-10
+- `list_windows` names running apps with no window on this desktop (another desktop, minimised or hidden), and says `open_app` brings them forward; it also says how many apps the block list hides. Before, an app on another desktop was silently missing, and agents read that as blocked and never asked for approval.
+
+- Build against the Paseo 0.20.3 plugin SDK and register lifecycle hooks with `addHook`, replacing the deprecated `server.on` and `server.before`. Still requires Paseo 0.20.2 or later.
+- Auto-approve the agent CLI's own permission prompt only for this plugin's own tools. Paseo 0.20.3 names the MCP tool in each request, so a Codex prompt for any other tool on a server with the same name is left to the user. Older Paseo keeps the previous matching.
+- Approval notifications come from the server: one Paseo notification per request on desktop, web, or phone, and tapping it opens the chat. The client no longer uses the browser notification API.
+- Refuse a mode change for a chat that has no computer tools, instead of saving it.
+- Withdraw waiting approvals when the plugin unloads, without saving a Stop.
+- Remove each 250 ms wait's abort listener when the wait ends, and forget an archived agent's operation state.
+
 ## 0.14.1 - 2026-12-09
 
 - Bound the workspace permission review to a readable desktop width and height, including when opened from a submenu. Compact layouts fit their available width.

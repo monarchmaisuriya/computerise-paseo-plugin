@@ -209,6 +209,16 @@ describe("the computer MCP endpoint", () => {
       expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
     });
 
+    it("keeps nothing for a forgotten agent, and still refuses the operation it was running", async () => {
+      const client = await agent("agent-x", "bypass");
+      const read = mac.engine.backgroundRead;
+      mac.engine.backgroundRead = async (...args) => { const state = await read(...args); computer.forget("agent-x"); return state; };
+      expect(await call(client, "wait_window", { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "value", value: "later" }, timeout_ms: 500 })).toMatchObject({ isError: true, text: expect.stringContaining("revoked") });
+      mac.engine.backgroundRead = read;
+      computer.forget("agent-x");
+      expect((computer as unknown as { operationEpochs: Map<string, number> }).operationEpochs.size).toBe(0);
+    });
+
     it("does not return a preview revoked while capture runs", async () => {
       const client = await agent("agent-x", "bypass");
       mac.engine.backgroundCapture = async () => { computer.revoke("agent-x"); lease.release("agent-x"); return { jpeg: Buffer.from("private"), width: 10, height: 10 }; };
@@ -236,7 +246,7 @@ describe("the computer MCP endpoint", () => {
       const client = await agent("agent-x", "auto");
       await workflows.setScope("agent-x", { apps: [] });
       expect(await call(client, "screenshot")).toMatchObject({ isError: true, text: expect.stringContaining("restrictions") });
-      expect(await call(client, "list_windows")).toMatchObject({ isError: false, text: "No readable windows on screen" });
+      expect(await call(client, "list_windows")).toMatchObject({ isError: false, text: "No readable windows on this desktop" });
       expect(await call(client, "read_window")).toMatchObject({ isError: true, text: expect.stringContaining("allowed scope") });
       expect(await call(client, "preview_window")).toMatchObject({ isError: true });
       expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
@@ -394,6 +404,26 @@ describe("the computer MCP endpoint", () => {
     expect(await call(client, "click")).toMatchObject({ isError: false });
     expect(rows).toEqual([]);
     expect(workflows.scope("agent-x")).toEqual({ apps: [] });
+  });
+
+  it("names running apps with no window on this desktop, and counts blocked ones without naming them", async () => {
+    const client = await agent("agent-x", "ask");
+    currentSettings.extraNoView = [ONE_PASSWORD.bundleId];
+    mac.screen.offscreenApps = [
+      { pid: 60, name: "Google Chrome", bundleId: "com.google.Chrome", within: [], hidden: false },
+      { ...ONE_PASSWORD, hidden: false },
+    ];
+    const listed = await call(client, "list_windows");
+    expect(listed).toMatchObject({ isError: false, text: expect.stringContaining("open_app brings one forward: Google Chrome (com.google.Chrome)") });
+    expect(listed.text).toContain("1 app is blocked from view in Computer settings and not listed");
+    expect(listed.text).not.toContain("1Password");
+  });
+
+  it("offers no apps elsewhere to an agent limited to scoped windows", async () => {
+    const client = await agent("agent-x", "auto");
+    await workflows.setScope("agent-x", { apps: [] });
+    mac.screen.offscreenApps = [{ pid: 60, name: "Google Chrome", bundleId: "com.google.Chrome", within: [], hidden: false }];
+    expect((await call(client, "list_windows")).text).not.toContain("Google Chrome");
   });
 
   it("shows blocked background apps and reads them in Bypass", async () => {

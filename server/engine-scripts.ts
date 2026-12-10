@@ -219,6 +219,25 @@ function run(argv) {
   return JSON.stringify(bundleId === null ? null : { bundleId: bundleId, path: ObjC.unwrap(path), within: enclosingBundleIds(ObjC.unwrap(path)) });
 }`;
 
+// Regular apps that are running but have no window on screen: on another desktop (Space), minimised,
+// or hidden. Background window tools cannot reach them; open_app brings one forward.
+const offscreenApps = String.raw`
+ObjC.import('AppKit');
+ObjC.import('CoreGraphics');
+${ENCLOSING_APPS}
+function run() {
+  var raw = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))), shown = {};
+  for (var i = 0; i < raw.length; i++) if (raw[i].kCGWindowLayer === 0) shown[raw[i].kCGWindowOwnerPID] = true;
+  var apps = ObjC.unwrap($.NSWorkspace.sharedWorkspace.runningApplications), out = [];
+  for (var j = 0; j < apps.length; j++) {
+    var app = apps[j];
+    // JXA hands enum values back as strings ("0" is a regular app with a Dock icon).
+    if (Number(app.activationPolicy) !== 0 || shown[app.processIdentifier]) continue;
+    out.push({ pid: app.processIdentifier, name: ObjC.unwrap(app.localizedName) || '', bundleId: ObjC.unwrap(app.bundleIdentifier) || null, within: runningAppWithin(app), hidden: Boolean(app.hidden) });
+  }
+  return JSON.stringify({ apps: out });
+}`;
+
 // Reads the front window's controls through the Accessibility API directly. System Events hung for
 // 30 seconds in the spike. Copied values are untyped Refs and go through castRefToObject;
 // AXValueGetValue rejects JXA Refs, so frames are parsed from the AXValue description text.
@@ -365,7 +384,7 @@ function run() {
   return JSON.stringify({ pid: app.isNil() ? null : app.processIdentifier, idleSeconds: idle });
 }`;
 
-export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity } as const;
+export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, offscreenApps, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity } as const;
 export type ScriptName = keyof typeof SCRIPTS;
 
 // One long-lived osascript that runs the fixed programs above on request, so each call costs about
