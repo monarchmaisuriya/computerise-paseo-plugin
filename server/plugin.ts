@@ -45,6 +45,8 @@ const PARENT_AGENT_LABEL = "paseo.parent-agent-id";
 // Paseo 0.14 passes the new agent's labels to session_open; the 0.13 SDK types do not declare them.
 type SessionOpenLabels = { labels?: Record<string, string> };
 
+const FOREGROUND_APPROVAL_GUIDANCE = "For a task the user already requested, if a background window is unavailable and foreground access is needed, use open_app in Ask mode to request Computerise's Allow/Deny approval. Calling the tool requests permission; it does not act before Allow. Do not ask a separate plain-chat permission question first. Denial, timeout or cancellation means stop. In Automatic or Bypass, do not infer permission to take over the screen when the user requested background-only or non-disruptive work; obtain explicit permission before foreground fallback.";
+
 const PROMPT_SECTION = [
   PROMPT_SECTION_START,
   `Tools from the ${SERVER_NAME} server see and control this Mac: screenshot, zoom, ui_snapshot, cursor_position, click, move, drag, scroll, type, key, open_app, wait, status. Call them whenever a task needs the screen. Whether they are on can change at any time, so never assume they are off: if a tool answers that computer use is off, ask the user to turn it on with /computer ask or /computer auto. Call status when tools fail and you do not know why.`,
@@ -57,7 +59,8 @@ const PROMPT_SECTION = [
   "- For web pages in Paseo's browser, prefer the browser_* tools.",
   "- key defaults to physical-us. layout:current resolves printable shortcuts against the active keyboard source and refuses unsupported mappings or source changes. It does not switch input methods or guarantee composition support; use type for Unicode text. Command/Control/Option still ask in Automatic mode.",
   "- list_windows include_offscreen:true requests additional candidates, not guaranteed actionable windows. manage_window explicitly requests restore, minimize or focus for an exact pid/window_id; it may change window/foreground state and is never an automatic background fallback. Accepted and verified differ. Changed/unknown identity requires another observation; never repeat uncertain lifecycle input automatically.",
-  "- For native apps while the user keeps working, prefer list_windows -> read_window -> act_window. These tools target the exact observed window without activation, global keys, cursor movement, or clipboard changes. Use press/set_value/insert_text/scroll only when the listed control supports it. Never fall back to foreground tools without the user's permission. An accepted accessibility action is not proof of the intended effect; read its returned state.",
+  "- For native apps while the user keeps working, prefer list_windows -> read_window -> act_window. These tools target the exact observed window without activation, global keys, cursor movement, or clipboard changes. Use press/set_value/insert_text/scroll only when the listed control supports it. An accepted accessibility action is not proof of the intended effect; read its returned state.",
+  `- ${FOREGROUND_APPROVAL_GUIDANCE}`,
   "- Use find_control for an exact semantic match; ambiguity refuses. Use wait_window/verify_window or act_window expected for bounded read-only outcome checks, not repeated input. read_window can page larger trees and include app menus when scope permits; read_text_range inspects bounded text ranges from a fresh observation under your screen lease. Typed widget/range actions work only when advertised. control_queue can acquire/yield FIFO ownership. Human-managed recipes are listed with list_recipes, reviewed with preview_recipe and executed with run_recipe under your own normal permissions. Stop on partial/unknown recipe outcomes.",
   "- Bypass ignores saved app/window restrictions and app blocks and skips action approvals. Stop, manual pause and human-activity checks still apply, as do cancellation, the screen lease, limits, macOS permissions and target checks. Stale or changed targets require a fresh read. After uncertain input, inspect the result before sending input again. Unsupported background actions remain unsupported; never silently switch to foreground control.",
   PROMPT_SECTION_END,
@@ -294,8 +297,13 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   server.addHook("agent.open.before", async ({ request }, { paseo: api }) => {
     remember(api);
     const seat = request.env[SEAT_ENV];
-    if (!runtime || request.reason !== "create" || !seat) return;
+    if (!runtime) return;
     const { seats, control } = await runtime;
+    if (request.reason !== "create") {
+      if (request.purpose === "history" || !seats.agents().includes(request.agentId)) return;
+      return { ...request, appendSystemPrompt: [...(request.appendSystemPrompt ?? []).filter((text) => text !== FOREGROUND_APPROVAL_GUIDANCE), FOREGROUND_APPROVAL_GUIDANCE] };
+    }
+    if (!seat) return;
     try {
       if (startsOff(control, request.agentId, request as SessionOpenLabels)) await control.setMode(request.agentId, "off");
       await seats.bind(seat, request.agentId);

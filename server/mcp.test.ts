@@ -159,6 +159,26 @@ describe("the computer MCP endpoint", () => {
     expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
   });
 
+  it("requests foreground app approval without a prior screenshot and opens only after Allow", async () => {
+    const client = await agent("agent-x", "ask");
+    const pending = call(client, "open_app", { name: "Notes" });
+    const { row } = await nextRow(1);
+    expect(row.action).toBe("open Notes (com.apple.Notes)");
+    expect(mac.calls.filter((entry) => entry.method === "openApp")).toEqual([]);
+    approvals.answer(row.requestId, "agent-x", true);
+    expect(await pending).toMatchObject({ isError: false });
+    expect(mac.calls.filter((entry) => entry.method === "openApp")).toEqual([{ method: "openApp", args: ["com.apple.Notes"] }]);
+  });
+
+  it("does not open the foreground app when its approval is denied", async () => {
+    const client = await agent("agent-x", "ask");
+    const pending = call(client, "open_app", { name: "Notes" });
+    const { row } = await nextRow(1);
+    approvals.answer(row.requestId, "agent-x", false);
+    expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("denied") });
+    expect(mac.calls.filter((entry) => entry.method === "openApp")).toEqual([]);
+  });
+
   it("passes an explicitly selected current keyboard layout without changing default calls", async () => {
     const client = await agent("agent-x", "bypass");
     await call(client, "screenshot");
