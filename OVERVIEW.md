@@ -14,6 +14,8 @@ New agents receive the computer tools when they are created. Agents created befo
 
 ## Safety and data
 
+Optional text recognition on screenshots and zooms processes the same authorized image with Apple's local Vision framework. Returned text and image-local bounding boxes go to the model provider with the screenshot; they are observations, not verified controls or actions. Recognition uses a bounded private temporary image, removed after processing, and errors do not retain recognized text. Calls without recognition remain unchanged. Accuracy is not guaranteed and duplicate text is not automatically selected.
+
 Keyboard input supports function keys F1-F20, Help, keypad keys and shifted US ANSI symbols, including Command-plus. Physical shortcuts use the US layout; Unicode text uses the separate typing tool. Automatic mode still asks for Command, Control and Option shortcuts; Bypass does not.
 
 Foreground typing and key presses check the observed process before each character or repeated press, including in Bypass. Another process of the same app requires a fresh observation. This is not exact-window keyboard delivery, and process IDs may be reused after exit. Background text-range reads expire after 120 seconds and require the one-agent screen lease; withdrawn or stale reads return no field contents. Inspect uncertain input outcomes before repeating them.

@@ -385,7 +385,38 @@ function run() {
   return JSON.stringify({ pid: app.isNil() ? null : app.processIdentifier, idleSeconds: idle });
 }`;
 
-export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, offscreenApps, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity } as const;
+const recognizeText = String.raw`
+function run(argv) {
+  ObjC.import('Foundation');
+  ObjC.import('ImageIO');
+  ObjC.import('Vision');
+  var input = JSON.parse(argv[0]);
+  var data = $.NSData.dataWithContentsOfFile($(input.file));
+  if (data.isNil()) throw new Error('Capture image cannot be decoded');
+  var source = $.CGImageSourceCreateWithData(data, null);
+  if (!source) throw new Error('Capture image is unavailable');
+  var props = ObjC.deepUnwrap(ObjC.castRefToObject($.CGImageSourceCopyPropertiesAtIndex(source, 0, null)));
+  if (!props || !(props.PixelWidth > 0) || !(props.PixelHeight > 0) || props.PixelWidth > 32768 || props.PixelHeight > 32768 || props.PixelWidth * props.PixelHeight > 40000000) throw new Error('Decoded capture image exceeds recognition bounds');
+  var request = $.VNRecognizeTextRequest.alloc.init;
+  var handler = $.VNImageRequestHandler.alloc.initWithDataOptions(data, $.NSDictionary.dictionary);
+  var requests = $.NSMutableArray.array;
+  requests.addObject(request);
+  var error = Ref();
+  if (!handler.performRequestsError(requests, error)) throw new Error('Capture text recognition failed');
+  var output = [], cut = request.results.count > 200;
+  for (var i = 0; i < Math.min(request.results.count, 200); i++) {
+    var observation = request.results.objectAtIndex(i), candidate = observation.topCandidates(1).firstObject;
+    if (candidate.isNil()) continue;
+    var text = ObjC.unwrap(candidate.string);
+    if (text.length > 2000) cut = true;
+    output.push({ text: text.slice(0, 2000), confidence: Number(candidate.confidence),
+      x: observation.boundingBox.origin.x, y: observation.boundingBox.origin.y,
+      width: observation.boundingBox.size.width, height: observation.boundingBox.size.height });
+  }
+  return JSON.stringify({ observations: output, cut: cut });
+}`;
+
+export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, offscreenApps, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity, recognizeText } as const;
 export type ScriptName = keyof typeof SCRIPTS;
 
 // One long-lived osascript that runs the fixed programs above on request, so each call costs about

@@ -88,3 +88,9 @@ The next implementation-ready plan must cover repeated same-host calls, empty/mu
 ## Independent check
 
 Independent source review found 0 blocking source defects and 1 must-verify evidence finding. Response: fix, retain the nine original execution logs with hashes and command/configuration metadata, preserve the timed probe response separately and explicitly record absent per-run fields. Applied, not re-checked. Review verified 60 scenario definitions and five new OCR cases, fixture-scoped cleanup and unchanged runtime scope. Execution summaries are not represented as independently rerun by the reader. The unresolved background failure and incomplete broader trials remain open.
+
+## Subsequent read-only OCR increment
+
+Optional capture text recognition is implemented on a separate increment using the existing authorized screenshot/zoom pixels. Product-host synthetic tests cover repeated text, blank images and duplicate lines. The capture-text plan records exact limits, transport and release conditions. This is not completion of the roadmap or an independent resolution of the pointer failure.
+
+Pointer attribution experiments preserved the original assertions. One instrumented run failed the whole-test pointer comparison at a different location, changing from (751.69140625,429.17578125) to (776.359375,425.34375). A later file-backed diagnostic control recorded constant pointer (1263.6484375,137.78515625) through all five background actions while mouse-movement idle increased from 27.15 to 29.13 seconds. This shows range replacement does not necessarily move the pointer; it does not attribute earlier movement. Temporary instrumentation was restored byte-for-byte and removed, not shipped. The original failures remain unresolved, and no runtime pointer patch or weakened assertion is included.

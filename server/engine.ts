@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -43,6 +43,16 @@ export type ScrollDirection = "up" | "down" | "left" | "right";
 export type Region = readonly [x0: number, y0: number, x1: number, y1: number];
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Capture = { jpeg: Buffer; width: number; height: number };
+export type CaptureText = { cut: boolean; observations: { text: string; confidence: number; frame: [number, number, number, number] }[] };
+
+const normalizedTextSchema = z.object({
+  cut: z.boolean(),
+  observations: z.array(z.object({
+    text: z.string().max(2000), confidence: z.number().min(0).max(1),
+    x: z.number().min(0).max(1), y: z.number().min(0).max(1),
+    width: z.number().positive().max(1), height: z.number().positive().max(1),
+  }).refine((box) => box.x + box.width <= 1 + 1e-6 && box.y + box.height <= 1 + 1e-6, "Text rectangle lies outside the image")).max(200),
+});
 
 const pointSchema = z.object({ x: z.number(), y: z.number() });
 const displaySchema = z.object({ width: z.number().positive(), height: z.number().positive(), scale: z.number().positive() });
@@ -169,6 +179,30 @@ export class MacEngine {
 
   status(): Promise<ScreenStatus> {
     return this.script("status", {}, statusSchema);
+  }
+
+  async recognizeCapture(capture: Capture): Promise<CaptureText> {
+    requireIntIn("capture width", capture.width, 1, 32768);
+    requireIntIn("capture height", capture.height, 1, 32768);
+    if (capture.width * capture.height > 40_000_000) throw new Error("Text recognition capture exceeds 40000000 image units");
+    if (capture.jpeg.length === 0 || capture.jpeg.length > 10 * 1024 * 1024) throw new Error("Text recognition requires 1 to 10485760 capture bytes");
+    let result: z.infer<typeof normalizedTextSchema>;
+    await mkdir(this.scratchDir, { recursive: true, mode: 0o700 });
+    const file = join(this.scratchDir, `${randomUUID()}.jpg`);
+    try {
+      await writeFile(file, capture.jpeg, { mode: 0o600, flag: "wx" });
+      result = await this.script("recognizeText", { file }, normalizedTextSchema);
+    } catch {
+      // Recognition output can contain screen text, including malformed replies and native errors.
+      throw new Error("Capture text recognition failed or returned an invalid result; no recognized content was returned");
+    } finally {
+      await rm(file, { force: true });
+    }
+    return { cut: result.cut, observations: result.observations.map((box) => ({
+      text: box.text, confidence: box.confidence,
+      frame: [box.x * capture.width, Math.max(0, 1 - box.y - box.height) * capture.height,
+        Math.min(box.width, 1 - box.x) * capture.width, Math.min(box.height, 1 - box.y) * capture.height],
+    })) };
   }
 
   async backgroundWindows(): Promise<BackgroundWindow[]> {

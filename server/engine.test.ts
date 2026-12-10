@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -85,6 +85,58 @@ function fakeMac(
 function engineOn(mac: ReturnType<typeof fakeMac>) {
   return new MacEngine({ run: mac.run, scratchDir: tempDir("computerise-engine-") });
 }
+
+describe("capture text recognition", () => {
+  it("converts normalized bottom-left boxes to image-local top-left coordinates", async () => {
+    const engine = new MacEngine({ run: async () => JSON.stringify({ cut: false, observations: [{ text: "Visible label", confidence: 0.9, x: 0.25, y: 0.25, width: 0.5, height: 0.5 }] }), scratchDir: tempDir("computerise-recognition-") });
+    expect(await engine.recognizeCapture({ jpeg: Buffer.from("synthetic"), width: 200, height: 100 })).toEqual({ cut: false, observations: [{ text: "Visible label", confidence: 0.9, frame: [50, 25, 100, 50] }] });
+  });
+
+  it("preserves empty observations and duplicate Unicode labels", async () => {
+    const run = async () => JSON.stringify({ cut: true, observations: [{ text: "保存🙂", confidence: 1, x: 0, y: 0, width: 1, height: 0.5 }, { text: "保存🙂", confidence: 1, x: 0, y: 0.5, width: 1, height: 0.5 }] });
+    const engine = new MacEngine({ run, scratchDir: tempDir("computerise-recognition-") });
+    expect(await engine.recognizeCapture({ jpeg: Buffer.from("synthetic"), width: 100, height: 100 })).toEqual({ cut: true, observations: [{ text: "保存🙂", confidence: 1, frame: [0, 50, 100, 50] }, { text: "保存🙂", confidence: 1, frame: [0, 0, 100, 50] }] });
+    const empty = new MacEngine({ run: async () => '{"cut":false,"observations":[]}', scratchDir: tempDir("computerise-recognition-") });
+    expect(await empty.recognizeCapture({ jpeg: Buffer.from("synthetic"), width: 100, height: 100 })).toEqual({ cut: false, observations: [] });
+  });
+
+  it.each([
+    { width: 0, height: 100, jpeg: Buffer.from("x") },
+    { width: 100, height: Number.NaN, jpeg: Buffer.from("x") },
+    { width: 32769, height: 1, jpeg: Buffer.from("x") },
+    { width: 10000, height: 10000, jpeg: Buffer.from("x") },
+    { width: 100, height: 100, jpeg: Buffer.alloc(0) },
+    { width: 100, height: 100, jpeg: Buffer.alloc(10 * 1024 * 1024 + 1) },
+  ])("refuses invalid capture bounds before native recognition", async (capture) => {
+    let nativeCalls = 0;
+    const engine = new MacEngine({ run: async () => { nativeCalls++; return '{"cut":false,"observations":[]}'; }, scratchDir: tempDir("computerise-recognition-") });
+    await expect(engine.recognizeCapture(capture)).rejects.toThrow();
+    expect(nativeCalls).toBe(0);
+  });
+
+  it.each([
+    { text: "label", confidence: 2, x: 0, y: 0, width: 1, height: 1 },
+    { text: "label", confidence: 1, x: 0.5, y: 0, width: 1, height: 1 },
+    { text: "label", confidence: 1, x: 0, y: 0, width: 0, height: 1 },
+  ])("refuses malformed native recognition results", async (box) => {
+    const engine = new MacEngine({ run: async () => JSON.stringify({ cut: false, observations: [box] }), scratchDir: tempDir("computerise-recognition-") });
+    await expect(engine.recognizeCapture({ jpeg: Buffer.from("x"), width: 100, height: 100 })).rejects.toThrow("invalid result");
+  });
+
+  it("passes only capture bytes and propagates native failure", async () => {
+    const root = tempDir("computerise-recognition-");
+    let recognized: Buffer | undefined;
+    const engine = new MacEngine({ run: async (_file, args) => { recognized = await readFile(JSON.parse(args[4]).file); throw new Error("private-screen-marker"); }, scratchDir: root });
+    await expect(engine.recognizeCapture({ jpeg: Buffer.from("exact masked bytes"), width: 100, height: 100 })).rejects.toThrow("Capture text recognition failed");
+    expect(recognized).toEqual(Buffer.from("exact masked bytes"));
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it.each(["not-json private-screen-marker", '{"cut":false,"observations":"private-screen-marker"}'])("keeps malformed OCR content out of error messages", async (response) => {
+    const engine = new MacEngine({ run: async () => response, scratchDir: tempDir("computerise-recognition-") });
+    await expect(engine.recognizeCapture({ jpeg: Buffer.from("x"), width: 100, height: 100 })).rejects.toThrow(/^Capture text recognition failed or returned an invalid result; no recognized content was returned$/);
+  });
+});
 
 describe("passing model text to macOS", () => {
   it("sends typed text as one JSON argv entry to a fixed script, so quotes and $(...) are typed, never run", async () => {
