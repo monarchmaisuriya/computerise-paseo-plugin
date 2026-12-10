@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0] - 2026-12-10
+
+- Add optional `ocr: true` on screenshots and zooms. Apple Vision recognizes text from the exact already-authorized image and returns bounded text, confidence and image-local top-left rectangles. No extra capture, actionable element IDs or automatic input is introduced; calls without OCR retain their existing behavior.
+- Keep recognition errors content-free, initialize OCR frameworks only when requested, bound decoded image and result sizes, and remove the private temporary image after processing. Existing masking and withdrawal checks surround recognition.
+- Add repeated native product-host recognition tests for text, blank, duplicate and JPEG fixtures, plus endpoint tests for capture reuse, privacy and revocation.
+- This release does not add universal desktop coverage, multiple-display support or richer background gestures. Historical pointer movement during background live testing remains unattributed; an unchanged native regression passed during current release verification, which is not a root-cause resolution.
+
 ## [0.16.0] - 2026-12-10
 
 - Expand physical keyboard support to shifted US ANSI symbols (including literal plus and Command-plus), F13-F20, Help and keypad keys. Automatic-mode shortcut approval rules remain unchanged.
