@@ -1,7 +1,7 @@
 # Read text from authorized capture pixels
 
 - Date: 2026-12-10 14:27
-- Status: in progress; full because optional model-visible capture output and native processing change
+- Status: in progress (scoped 0.17.0 release verification); full because optional model-visible capture output and native processing change
 - Repository: computerise-paseo-plugin; base cfa1f4ab75757cc102e626a53e73247db15c330b
 - Scope: server/engine.ts, server/engine-scripts.ts, server/mcp.ts, server/test-engine.ts, corresponding tests, README.md, OVERVIEW.md and server/plugin.ts guidance. No client UI, dependency, persistent schema or permission change.
 - Subagents: independent plan check and final code check
@@ -127,3 +127,13 @@ Final verification: npm test, 490 passed and 27 optional native cases not enable
 ## Open questions
 
 No implementation contract remains open for this bounded read-only increment. Background pointer movement cause, multi-display and broader benchmark remain unresolved. Runtime release decision remains blocked until explicitly justified from evidence rather than assumed from a green subset.
+
+## Scoped release decision
+
+Decision: release only opt-in capture OCR as 0.17.0, not the broad desktop roadmap. Reason: the read-only feature has independent source review, 490 automated passes and 13 native recognition passes including real product-host JPEG/blank/duplicate cases. Original background live assertions passed in an unchanged release-readiness run after recent pointer activity had subsided (one native case passed; no assertions changed). The previous runs with recent mouse events remain preserved and are not reclassified as passes or a fixed product defect. Current passing evidence establishes a current regression result, not causation or universal reliability.
+
+This revises the earlier blanket release pause for this increment only. No background input path is modified by OCR. Retain the historical pointer attribution investigation, physical multi-display trials and remaining benchmark as open work. An OCR release must not advertise those as delivered. Original native check output: ocr-release-background.log, 1 passed, run 14:46:14 local system time. Precheck mouse idle was approximately 19 seconds; post-run was approximately 11 seconds, so no claim of a fully isolated desktop interval is made.
+
+Release tasks: align package, lock, runtime handshake and README at 0.17.0; run final suite/typecheck/native OCR; independent release-diff review; commit and merge exact tested source; tag release; update local plugin to the exact tag and verify ready; submit a separate registry pin PR for independent review. Rollback remains v0.16.0 with no data migration. Publication is not completion of the broader coverage task.
+
+Candidate verification records are retained in capture-text-release-evidence.json with original output hashes: 490 default tests passed, 27 optional native cases not enabled; 13 native OCR cases passed; typechecks passed; original background native case passed once during release readiness. These are separate runs, not a claim that the entire live suite or broad benchmark passed.

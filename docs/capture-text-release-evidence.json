@@ -1,0 +1,30 @@
+{
+  "scope": "0.17.0 opt-in read-only capture OCR; not universal desktop coverage",
+  "logs": [
+    {
+      "name": "ocr-release-background.log",
+      "sha256": "c27a185ec8d4a3ece3eb90dd8f0547c49fb5afb21e711edd256d290a0a5439a6",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise\n\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  14:46:14\n   Duration  3.03s (transform 44ms, setup 0ms, import 91ms, tests 2.88s, environment 0ms)\n\n"
+    },
+    {
+      "name": "0170-full.log",
+      "sha256": "e8237cc1e55d270d605f1a6810b5b5590b8c18aa96f2e848176390a1fd19feb1",
+      "output": "\n> computerise@0.17.0 test\n> vitest run\n\n\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-release-0170\n\n\n Test Files  24 passed | 3 skipped (27)\n      Tests  490 passed | 27 skipped (517)\n   Start at  14:47:18\n   Duration  22.85s (transform 1.91s, setup 0ms, import 4.57s, tests 29.30s, environment 1ms)\n\n"
+    },
+    {
+      "name": "0170-types.log",
+      "sha256": "0b8a7861eff4056b3ccf291afbada32e799a0db4c6603757f8cbeddf5a0faa84",
+      "output": "\n> computerise@0.17.0 typecheck\n> tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.server.json\n\n"
+    },
+    {
+      "name": "0170-native.log",
+      "sha256": "cf3e788abb126e4151d17cccc48d913f9babeeb3b77a3511dcafb04c95373e25",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-release-0170\n\n\n Test Files  1 passed (1)\n      Tests  13 passed (13)\n   Start at  14:47:18\n   Duration  4.45s (transform 126ms, setup 0ms, import 285ms, tests 4.09s, environment 0ms)\n\n"
+    }
+  ],
+  "limits": [
+    "Original pointer movement remains unattributed.",
+    "Passing background case is current regression evidence, not a root-cause conclusion.",
+    "Full multi-display and 60-scenario matrix not executed."
+  ]
+}
