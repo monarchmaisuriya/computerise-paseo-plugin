@@ -35,6 +35,7 @@ export function fakeEngine() {
   const record = (method: string) => async (...args: unknown[]) => void calls.push({ method, args });
   const engine: Engine = {
     backgroundWindows: async () => screen.backgroundWindows,
+    manageWindow: async (...args) => { calls.push({ method: "manageWindow", args }); return { accepted: true, verified: true }; },
     offscreenApps: async () => screen.offscreenApps,
     backgroundRead: async (window): Promise<BackgroundState> => ({ window, elements: screen.elements.map((element) => ({ ...element, identifier: null, enabled: true, expanded: null, fingerprint: null, truncated: false, selection: null, secure: false, writable: true, actions: ["AXPress"] })), cut: false, offset: 0, includeMenus: false }),
     backgroundAct: async (...args) => { calls.push({ method: "backgroundAct", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },

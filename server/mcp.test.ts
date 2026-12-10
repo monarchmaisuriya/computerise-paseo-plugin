@@ -33,6 +33,7 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   verify_window: { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "exists" } },
   wait_window: { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "exists" } },
   list_windows: {},
+  manage_window: { pid: 42, window_id: 7, action: "restore" },
   read_window: { pid: 42, window_id: 7 },
   act_window: { pid: 42, window_id: 7, element: 1, action: "press" },
   screenshot: {},
@@ -156,6 +157,14 @@ describe("the computer MCP endpoint", () => {
     expect(await call(client, "key", { keys: "cmd+s" })).toMatchObject({ isError: false });
     expect(rows).toEqual([]);
     expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
+  });
+
+  it("passes an explicitly selected current keyboard layout without changing default calls", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    expect(await call(client, "key", { keys: "cmd+é", layout: "current" })).toMatchObject({ isError: false });
+    expect(mac.calls.find((entry) => entry.method === "key")?.args).toEqual(["cmd+é", 1, "com.apple.TextEdit", 42, "current"]);
+    expect(rows).toEqual([]);
   });
 
   it("reports selected display origin and forwards its exact identity to capture", async () => {
@@ -347,6 +356,49 @@ describe("the computer MCP endpoint", () => {
   });
 
   describe("background windows", () => {
+    it("performs explicit window lifecycle actions through current Bypass policy", async () => {
+      const client = await agent("agent-x", "bypass");
+      expect(await call(client, "manage_window")).toMatchObject({ isError: false, text: expect.stringContaining('"verified":true') });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toHaveLength(1);
+      expect(mac.calls.filter((entry) => ["click", "key", "type", "activate"].includes(entry.method))).toEqual([]);
+    });
+
+    it("requires Ask approval before changing an exact window", async () => {
+      const client = await agent("agent-x", "ask");
+      const pending = call(client, "manage_window");
+      const { row } = await nextRow(1);
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
+      approvals.answer(row.requestId, "agent-x", true);
+      expect(await pending).toMatchObject({ isError: false });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toHaveLength(1);
+    });
+
+    it("refuses lifecycle input when the observed window changes during approval", async () => {
+      const client = await agent("agent-x", "ask");
+      const pending = call(client, "manage_window");
+      const { row } = await nextRow(1);
+      mac.screen.backgroundWindows = [{ ...mac.screen.backgroundWindows[0], instance: "new-launch" }];
+      approvals.answer(row.requestId, "agent-x", true);
+      expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("changed while waiting") });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
+    });
+
+    it("enforces saved window scope for explicit lifecycle input", async () => {
+      const client = await agent("agent-x", "auto");
+      await workflows.setScope("agent-x", { apps: [] });
+      expect(await call(client, "manage_window")).toMatchObject({ isError: true, text: expect.stringContaining("allowed scope") });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
+    });
+
+    it("refuses lifecycle input when human activity arrives while approval waits", async () => {
+      const client = await agent("agent-x", "ask");
+      const pending = call(client, "manage_window");
+      const { row } = await nextRow(1);
+      mac.engine.humanActivity = async () => ({ pid: 42, idleSeconds: 0.1 });
+      approvals.answer(row.requestId, "agent-x", true);
+      expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("user is active") });
+      expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
+    });
     it("refuses expired text observations before reading field contents", async () => {
       const client = await agent("agent-x", "bypass");
       await call(client, "read_window");

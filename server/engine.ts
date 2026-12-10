@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { ScreenRecording } from "../shared/contracts";
-import { backgroundResultSchema, backgroundStateSchema, backgroundWindowSchema, offscreenAppSchema, type BackgroundAction, type BackgroundState, type BackgroundWindow, type OffscreenApp } from "./background";
+import { backgroundResultSchema, backgroundStateSchema, backgroundWindowSchema, offscreenAppSchema, windowOperationSchema, windowOperationResultSchema, type WindowOperation, type BackgroundAction, type BackgroundState, type BackgroundWindow, type OffscreenApp } from "./background";
 import type { ScriptName } from "./engine-scripts";
-import { modifierFlags, parseKeyCombo } from "./keys";
+import { modifierFlags, parseCurrentKeyCombo, parseKeyCombo } from "./keys";
 import { perCallScripts, type ScriptRunner } from "./script-host";
-import { desktopDisplaySchema, displayAt, layoutKey, selectDisplay, type DesktopDisplay } from "./displays";
+import { desktopDisplaySchema, displayAt, layoutKey, requireCoveredSegment, selectDisplay, type DesktopDisplay } from "./displays";
 
 // The only module that touches macOS. Every call runs a fixed program (no shell); model text
 // reaches it only as one JSON argument.
@@ -213,8 +213,12 @@ export class MacEngine {
     })) };
   }
 
-  async backgroundWindows(): Promise<BackgroundWindow[]> {
-    return (await this.script("background", { kind: "list" }, z.object({ windows: z.array(backgroundWindowSchema) }))).windows;
+  async backgroundWindows(includeOffscreen = false): Promise<BackgroundWindow[]> {
+    return (await this.script("background", { kind: "list", ...(includeOffscreen ? { includeOffscreen } : {}) }, z.object({ windows: z.array(backgroundWindowSchema) }))).windows;
+  }
+
+  manageWindow(window: BackgroundWindow, operation: WindowOperation) {
+    return this.script("background", { kind: "manage", pid: window.pid, windowId: window.id, identity: window, window, operation: windowOperationSchema.parse(operation) }, windowOperationResultSchema);
   }
 
   async offscreenApps(): Promise<OffscreenApp[]> {
@@ -321,7 +325,7 @@ export class MacEngine {
     requireTrusted(status);
     this.requireDesktopPoint(from, status, "drag start");
     this.requireDesktopPoint(to, status, "drag end");
-    for (let step = 1; step < 20; step++) this.requireDesktopPoint({ x: from.x + (to.x - from.x) * step / 20, y: from.y + (to.y - from.y) * step / 20 }, status, "drag path");
+    requireCoveredSegment(activeDisplays(status), from, to);
     await this.pointer({ action: "drag", from, to }, [{ ...from, ...owners.from }, { ...to, ...owners.to }], to, status.displays);
   }
 
@@ -343,13 +347,19 @@ export class MacEngine {
     await this.script("keyboard", { kind: "text", units, receiver, receiverPid }, postedSchema, SCRIPT_TIMEOUT_MS + units.length * MS_PER_TYPED_UNIT);
   }
 
-  async key(combo: string, repeat: number, receiver: string, receiverPid?: number): Promise<void> {
+  async resolveKey(combo: string) {
+    return this.script("resolveKey", parseCurrentKeyCombo(combo), z.object({ code: z.number().int().min(0).max(127), flags: z.number().int().min(0).max(0x1e0000).refine((flags) => (flags & ~0x1e0000) === 0, "Unexpected keyboard modifier bits"), sourceId: z.string().min(1).max(500) }));
+  }
+
+  async key(combo: string, repeat: number, receiver: string, receiverPid?: number, layout: "physical-us" | "current" = "physical-us"): Promise<void> {
     requireIntIn("key repeat", repeat, 1, LIMITS.keyRepeat);
-    const { code, flags } = parseKeyCombo(combo);
+    if (layout !== "physical-us" && layout !== "current") throw new Error("Expected physical-us or current keyboard layout mode");
     requireBundleId(receiver);
     if (receiverPid !== undefined) requireIntIn("receiver process id", receiverPid, 1, 2_147_483_647);
     await this.controllableDisplay();
-    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
+    const resolved = layout === "current" ? await this.resolveKey(combo) : parseKeyCombo(combo);
+    const { code, flags } = resolved;
+    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid, ...("sourceId" in resolved ? { sourceId: resolved.sourceId } : {}) }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
   }
 
   // Brings a running app forward. Callers re-read the screen afterwards: activation is not reliable.

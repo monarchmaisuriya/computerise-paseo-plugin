@@ -73,6 +73,19 @@ export function parseKeyCombo(combo: string): KeyCombo {
 
 // cmd, ctrl, or option combos can be another app's global shortcut, which macOS hands to that app
 // whichever app is in front.
-export function canBeGlobalShortcut(combo: string): boolean {
-  return (parseKeyCombo(combo).flags & (COMMAND | CONTROL | OPTION)) !== 0;
+export function canBeGlobalShortcut(combo: string, layout: "physical-us" | "current" = "physical-us"): boolean {
+  return ((layout === "current" ? parseCurrentKeyCombo(combo) : parseKeyCombo(combo)).flags & (COMMAND | CONTROL | OPTION)) !== 0;
+}
+
+export function parseCurrentKeyCombo(combo: string): { key: string; flags: number; code?: number } {
+  const trimmed = combo.trim();
+  const plus = trimmed === "+" || trimmed.endsWith("++");
+  const parts = plus ? [...(trimmed === "+" ? [] : trimmed.slice(0, -2).split("+")), "+"] : trimmed.split("+");
+  const key = (parts.pop() ?? "").trim();
+  const flags = modifierFlags(parts);
+  if ([...key].length === 1) return { key, flags };
+  if (normalise(key) === "plus") return { key: "+", flags };
+  const physical = parseKeyCombo([...parts, key].join("+"));
+  if (!/^(?:f(?:[1-9]|1\d|20)|kp[a-z0-9]+|return|enter|tab|space|backspace|delete|escape|esc|forwarddelete|home|end|pageup|pagedown|left|right|down|up|help)$/.test(normalise(key))) throw new Error("Current-layout printable keys require one character");
+  return { key, flags, code: physical.code };
 }

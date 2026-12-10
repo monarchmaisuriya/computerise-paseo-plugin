@@ -105,6 +105,8 @@ The panel distinguishes missing permissions from readiness, includes background 
 
 ### Keyboard coverage and target checks
 
+Development `key` calls can opt into `layout: "current"` to resolve a printable shortcut against the active keyboard source. Omitted layout remains `physical-us`. Current mode preserves explicit modifiers and rejects a source change before each repeated event pair. This does not switch input sources or implement input-method composition. Unsupported printable mappings refuse; use `type` for text rather than guessing a physical key. Only read-only resolution has been physically verified on the current source; cross-layout key delivery remains unverified.
+
 `key` supports F1-F20, Help, keypad names (`KP_Enter`, `KP_Add`, `KP_Subtract`, `KP_Multiply`, `KP_Divide`, `KP_Decimal`, `KP_Equal`, `KP_Clear`, `KP_0` through `KP_9`), and shifted US ANSI symbols. Use `cmd++` or `cmd+plus` for Command-plus. These remain physical US-layout key presses; use `type` for Unicode text. Command, Control and Option combinations still require approval in Automatic mode, but not in Bypass.
 
 Foreground typing and key presses retain the observed process ID and recheck it before each character or repeated press. A different process of the same app requires a new observation. This does not bind global keyboard input to one window, and process IDs can be reused after a process exits. Background text-range reads share the 120-second observation lifetime and one-agent screen lease; expired or revoked reads return no field text. These checks apply in Bypass too. Inspect uncertain outcomes before repeating input.
@@ -116,6 +118,12 @@ Before installing an older release, change every Bypass agent to Ask. Older clie
 If an older client cannot open the controls, disable Computerise with the CLI, back up its private `control.json`, and replace only mode values equal to `bypass` with `ask`. Keep all other fields intact. Install the previous revision, enable the plugin, and check its running status. The control file lives in Computerise's plugin-data folder under the selected Paseo home. Do not edit files inside the managed plugin checkout.
 
 ## Background native windows
+
+### Explicit window lifecycle (development)
+
+`list_windows` accepts `include_offscreen: true` to request additional public window-server candidates and reports their observed on-screen state. Listing a surface does not prove it can be controlled. `manage_window` takes an exact `pid`, `window_id`, and `action` (`restore`, `minimize`, or `focus`). This is an intentional window-state/foreground operation, not a fallback from `act_window`. Ask requires approval; saved scope and app blocks apply outside Bypass. Stop, cancellation and the one-agent lease still apply.
+
+Minimized restore retains a previously unique accessibility reference, bounded to 256 identities in the current native host, and revalidates process launch/window identity and current accessibility membership. A minimized window never uniquely observed by this host may be unavailable. Closed/restarted/moved/ambiguous windows refuse rather than matching by title or choosing the first. Each mutation is sent once, followed by up to one second of read-only verification. Accepted and verified differ; focus is cooperative. No pointer, global key or clipboard fallback is used. Disposable native minimize/restore is verified here; cross-app focus and other-desktop compatibility remain unverified.
 
 Use `list_windows` to discover native app windows, `read_window` with its `pid` and `window_id`, then `act_window` with an element number from that read. These tools do not activate apps, move the real pointer, send global keys, or change the clipboard. The original screen-coordinate tools remain foreground tools; use the new window tools when you want to keep working in another app. Existing agents need to be recreated to receive the additional tools.
 

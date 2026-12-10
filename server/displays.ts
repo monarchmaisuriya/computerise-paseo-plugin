@@ -32,3 +32,31 @@ export function displayAt(displays: readonly DesktopDisplay[], point: { x: numbe
   if (!display) throw new Error(`Point (${point.x}, ${point.y}) is outside the active displays`);
   return display;
 }
+
+// Intersect a segment with every screen rectangle, then require continuous coverage of [0,1].
+export function requireCoveredSegment(displays: readonly DesktopDisplay[], from: { x: number; y: number }, to: { x: number; y: number }): void {
+  displayAt(displays, from);
+  displayAt(displays, to);
+  const intervals: [number, number][] = [];
+  for (const display of checked(displays)) {
+    let low = 0, high = 1;
+    for (const [start, end, minimum, maximum] of [[from.x, to.x, display.x, display.x + display.width], [from.y, to.y, display.y, display.y + display.height]]) {
+      const delta = end - start;
+      if (delta === 0) {
+        if (start < minimum || start >= maximum) { low = 1; high = 0; break; }
+      } else {
+        const a = (minimum - start) / delta, b = (maximum - start) / delta;
+        low = Math.max(low, Math.min(a, b));
+        high = Math.min(high, Math.max(a, b));
+      }
+    }
+    if (low <= high) intervals.push([low, high]);
+  }
+  intervals.sort((a, b) => a[0] - b[0]);
+  let covered = 0;
+  for (const [start, end] of intervals) {
+    if (start > covered) throw new Error("Drag segment crosses a gap between active displays");
+    covered = Math.max(covered, end);
+  }
+  if (covered < 1) throw new Error("Drag segment crosses a gap between active displays");
+}

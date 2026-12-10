@@ -3,6 +3,33 @@ import { describe, expect, it } from "vitest";
 import { SCRIPTS } from "./engine-scripts";
 
 describe("the fixed input scripts at the macOS boundary", () => {
+  it("refuses a current-layout key before posting when the input source changes", () => {
+    const posts: unknown[] = [];
+    const context = {
+      ObjC: { import() {}, unwrap: (x: unknown) => x, castRefToObject: (x: unknown) => x },
+      $: {
+        NSRunLoop: { currentRunLoop: { runUntilDate() {} } }, NSDate: { dateWithTimeIntervalSinceNow() {} },
+        NSWorkspace: { sharedWorkspace: { frontmostApplication: { isNil: () => false, bundleIdentifier: "com.apple.TextEdit", processIdentifier: 42 } } },
+        TISCopyCurrentKeyboardInputSource: () => ({}), TISGetInputSourceProperty: () => "new-layout", kTISPropertyInputSourceID: "id",
+        CGEventPost: (...args: unknown[]) => posts.push(args),
+      },
+    };
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nrun(['{"kind":"key","repeat":1,"code":0,"flags":0,"receiver":"com.apple.TextEdit","receiverPid":42,"sourceId":"old-layout"}']);`, context)).toThrow("input source changed");
+    expect(posts).toEqual([]);
+  });
+
+  it("stops remaining repeated key pairs when the input source changes", () => {
+    const posts: unknown[] = [];
+    let reads = 0;
+    const context = { ObjC: { import() {}, unwrap: (x: unknown) => x, castRefToObject: (x: unknown) => x }, $: {
+      NSRunLoop: { currentRunLoop: { runUntilDate() {} } }, NSDate: { dateWithTimeIntervalSinceNow() {} },
+      NSWorkspace: { sharedWorkspace: { frontmostApplication: { isNil: () => false, bundleIdentifier: "com.apple.TextEdit", processIdentifier: 42 } } },
+      TISCopyCurrentKeyboardInputSource: () => ({}), TISGetInputSourceProperty: () => ++reads === 1 ? "old-layout" : "new-layout", kTISPropertyInputSourceID: "id",
+      CGEventCreateKeyboardEvent: () => ({}), CGEventSetFlags() {}, CGEventPost: (...args: unknown[]) => posts.push(args),
+    }, delay() {} };
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nrun(['{"kind":"key","repeat":3,"code":0,"flags":0,"receiver":"com.apple.TextEdit","receiverPid":42,"sourceId":"old-layout"}']);`, context)).toThrow("input source changed");
+    expect(posts).toHaveLength(2);
+  });
   it("posts no events when the native display layout differs from the immutable observation", () => {
     const posts: unknown[] = [];
     const script = `${SCRIPTS.pointer}\ndesktopDisplays = function () { return [{id:1,x:0,y:0,width:800,height:600,scale:1}]; };\nrun([JSON.stringify(input)]);`;

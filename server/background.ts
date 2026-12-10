@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { workflowActionSchema } from "../shared/workflows";
 
-export const backgroundWindowSchema = z.object({ id: z.number().int().positive(), pid: z.number().int().positive(), instance: z.string().min(1), name: z.string(), bundleId: z.string().nullable(), within: z.array(z.string()), title: z.string(), x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() });
+export const backgroundWindowSchema = z.object({ id: z.number().int().positive(), pid: z.number().int().positive(), instance: z.string().min(1), name: z.string(), bundleId: z.string().nullable(), within: z.array(z.string()), title: z.string(), x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive(), onScreen: z.boolean().optional() });
+export const windowOperationSchema = z.enum(["restore", "minimize", "focus"]);
+export type WindowOperation = z.infer<typeof windowOperationSchema>;
+export const windowOperationResultSchema = z.object({ accepted: z.literal(true), verified: z.boolean() });
 export const backgroundElementSchema = z.object({ role: z.string().nullable(), label: z.string().nullable(), identifier: z.string().nullable().default(null), enabled: z.boolean().nullable().default(null), expanded: z.boolean().nullable().default(null), value: z.string().nullable(), fingerprint: z.string().nullable().default(null), truncated: z.boolean(), selection: z.string().nullable(), frame: z.tuple([z.number(), z.number(), z.number(), z.number()]).nullable(), secure: z.boolean(), writable: z.boolean(), actions: z.array(z.string()) });
 export const backgroundStateSchema = z.object({ window: backgroundWindowSchema, elements: z.array(backgroundElementSchema).max(2000), cut: z.boolean(), offset: z.number().int().nonnegative().default(0), includeMenus: z.boolean().default(false) });
 export const backgroundResultSchema = z.object({ accepted: z.literal(true), foregroundChanged: z.boolean(), pointerChanged: z.boolean() });

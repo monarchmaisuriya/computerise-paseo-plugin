@@ -242,6 +242,20 @@ describe("identifying apps", () => {
 });
 
 describe("pointer and keyboard actions", () => {
+  it("binds current-layout resolution to the posted keyboard request", async () => {
+    const calls: { name: string; input: object }[] = [];
+    const engine = new MacEngine({ run: async () => "", scratchDir: tempDir("computerise-current-key-"), scripts: {
+      run: async (name, input) => {
+        calls.push({ name, input });
+        if (name === "status") return JSON.stringify({ trusted: true, cursor: { x: 5, y: 5 }, front: null, display: DISPLAY });
+        if (name === "resolveKey") return '{"code":12,"flags":1048576,"sourceId":"test.layout"}';
+        return '{"posted":true}';
+      },
+    } });
+    await engine.key("cmd+é", 1, "com.apple.TextEdit", 42, "current");
+    expect(calls.find((call) => call.name === "resolveKey")?.input).toEqual({ key: "é", flags: 0x100000 });
+    expect(calls.find((call) => call.name === "keyboard")?.input).toEqual({ kind: "key", code: 12, flags: 0x100000, repeat: 1, receiver: "com.apple.TextEdit", receiverPid: 42, sourceId: "test.layout" });
+  });
   it("carries the checked keyboard process into text and key scripts", async () => {
     const mac = fakeMac();
     const engine = engineOn(mac);

@@ -18,14 +18,14 @@ import { sleep } from "./sleep";
 import type { TokenAuthority, TokenScope } from "./tokens";
 import type { PanelState } from "./panel-state";
 import { PLUGIN_VERSION } from "./version";
-import { backgroundActionSchema, describeBackground, type BackgroundAction, type BackgroundState, type BackgroundWindow } from "./background";
+import { backgroundActionSchema, describeBackground, windowOperationSchema, type WindowOperation, type BackgroundAction, type BackgroundState, type BackgroundWindow } from "./background";
 import { conditionSchema, selectorSchema, type Condition, type Selector } from "../shared/workflows";
 import { conditionMatches, findControl, matchingControls, renderRecipe, scopeAllows } from "./workflows";
 import type { WorkflowStore } from "./access";
 
 // Distinctive name: Paseo preapproves this server's tools by name, so a user's own server must not share it.
 export const SERVER_NAME = "paseo-computerise";
-export const TOOL_NAMES = ["act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
+export const TOOL_NAMES = ["act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
 const PATH = "/mcp";
 const MAX_REQUEST_BYTES = 64 * 1024;
 const FRONT_WAIT_MS = 1_000;
@@ -59,7 +59,7 @@ function auditFailed(error: unknown): void {
 
 export type Engine = Pick<
   MacEngine,
-  "status" | "windowAt" | "activate" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture"
+  "status" | "windowAt" | "activate" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture" | "manageWindow"
 >;
 
 export interface ComputerMcpOptions {
@@ -109,7 +109,7 @@ function capturedPid(status: ScreenStatus, settings: Settings): number | null {
 // What an action acts on: the receivers (the apps that get the input) and, for pointer actions,
 // the point, plus the control it names when given by element number. live is the window read just
 // before acting, for an element action.
-type Target = { apps: AppRef[]; point: Point | null; element: ExpectedElement | null; live?: UiSnapshot; background?: BackgroundState };
+type Target = { apps: AppRef[]; point: Point | null; element: ExpectedElement | null; live?: UiSnapshot; background?: BackgroundState; window?: BackgroundWindow; lifecycleResult?: { accepted: true; verified: boolean } };
 
 // The front window's controls just before an action, compared with a read after it; before is null
 // when nothing was read (no app in front, or one blocked from view).
@@ -120,6 +120,7 @@ type Observed = { before: { pid: number; elements: UiSnapshot["elements"] } | nu
 type ActionSpec<A> = {
   kind: "action";
   background?: true;
+  lifecycle?: true;
   needsWorkingApp: boolean;
   // Pointer actions the user may allow for one app for the rest of the turn. Typing, keys, and
   // opening apps always ask.
@@ -547,11 +548,17 @@ export class ComputerMcp {
         if (activity.pid === null || !Number.isFinite(activity.idleSeconds)) throw new Refusal("Human activity cannot be checked; no input was sent");
         if (activity.pid === actual.background.window.pid && activity.idleSeconds < 3) { this.clearBackground(agentId); throw new Refusal("The user is active in this app; wait, then read_window again"); }
       }
+      if (actual.window) {
+        this.requireWindowScope(agentId, actual.window);
+        const activity = await this.options.engine.humanActivity();
+        if (activity.pid === null || !Number.isFinite(activity.idleSeconds)) throw new Refusal("Human activity cannot be checked; no lifecycle input was sent");
+        if (activity.pid === actual.window.pid && activity.idleSeconds < 3) throw new Refusal("The user is active in this app; no lifecycle input was sent");
+      }
       if (!sameApps(planned.apps, actual.apps)) throw new Refusal("The screen changed while waiting; take a new screenshot");
       const executionStatus = await this.options.engine.status();
       if (actual.point || (actual.apps.length > 1 && !actual.background)) this.requireObservedLayout(agentId, executionStatus);
       const executionSettings = await this.options.settings();
-      if (!spec.background && this.effectiveScope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
+      if (!spec.background && !spec.lifecycle && this.effectiveScope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
       this.requireRunning(agentId);
       if (this.options.failsafe.tripped(executionStatus.cursor)) {
         await this.stopAll();
@@ -559,13 +566,14 @@ export class ComputerMcp {
       }
       this.requireInputAllowed(agentId, actual.apps, executionSettings);
       const max = this.options.elements.get(agentId)?.max ?? SNAPSHOT_ELEMENTS;
-      const before = spec.background ? null : actual.live && actual.element ? { pid: actual.element.pid, elements: actual.live.elements } : await this.controlsBefore(agentId, executionStatus, executionSettings, max);
+      const before = spec.background || spec.lifecycle ? null : actual.live && actual.element ? { pid: actual.element.pid, elements: actual.live.elements } : await this.controlsBefore(agentId, executionStatus, executionSettings, max);
       // The read above can take seconds, so everything is checked again right before the input.
       const finalSettings = await this.options.settings();
       this.requireInputAllowed(agentId, actual.apps, finalSettings);
       this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
-      if (!spec.background && this.effectiveScope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
+      if (!spec.background && !spec.lifecycle && this.effectiveScope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
       if (actual.background) this.requireWindowScope(agentId, actual.background.window);
+      if (actual.window) this.requireWindowScope(agentId, actual.window);
       const interrupt = () => this.options.engine.interrupt();
       signal?.addEventListener("abort", interrupt, { once: true });
       this.nativeOwner.set(agentId, turn);
@@ -576,6 +584,12 @@ export class ComputerMcp {
         signal?.removeEventListener("abort", interrupt);
       }
       spec.after?.(agentId, args, actual);
+      if (spec.lifecycle) {
+        this.clearBackground(agentId);
+        this.options.elements.clear(agentId);
+        this.observedLayouts.delete(agentId);
+        return { content: textContent(JSON.stringify({ operation: description, ...actual.lifecycleResult, note: "Window request sent once; inspect fresh window state before further input" })), target: actual.apps[0].bundleId };
+      }
       if (spec.background && actual.background) {
         this.backgroundStates.delete(agentId);
         let stateText = "No state: permission or window unavailable after input";
@@ -787,22 +801,34 @@ export class ComputerMcp {
       return window;
     };
     const windowInput = { pid: z.number().int().positive(), window_id: z.number().int().positive() };
-    register<Record<string, never>>("list_windows", "List background windows", "List native app windows on this desktop with process and window IDs, then running apps with no window here (on another desktop, minimised or hidden), which open_app brings forward. Does not activate apps or move the pointer. Apps blocked from view are omitted and counted.", {}, {
+    register<{ include_offscreen?: boolean }>("list_windows", "List background windows", "List native app windows on this desktop. include_offscreen also requests public offscreen/minimized candidates, whose availability is app-dependent. No activation or pointer movement. Blocked apps are omitted and counted.", { include_offscreen: z.boolean().optional() }, {
       kind: "read", background: true,
-      run: async (agentId, _args, _status, settings) => {
-        const [listed, elsewhere] = await Promise.all([engine.backgroundWindows(), engine.offscreenApps()]);
+      run: async (agentId, args, _status, settings) => {
+        const [listed, elsewhere] = await Promise.all([engine.backgroundWindows(args.include_offscreen), engine.offscreenApps()]);
         const current = await this.options.settings();
         const visible = (app: { bundleId: string | null; within: readonly string[] }) => this.appBlock(agentId, app, settings) !== "no-view" && this.appBlock(agentId, app, current) !== "no-view";
         const windows = listed.filter((window) => visible(window) && scopeAllows(this.effectiveScope(agentId), window));
         // Foreground tools (open_app) are refused under an app scope, so apps elsewhere are only offered without one.
         const reachable = this.effectiveScope(agentId) ? [] : elsewhere.filter(visible);
         const blocked = new Set([...listed, ...elsewhere].filter((app) => !visible(app)).map((app) => app.bundleId ?? app.name)).size;
-        const lines = windows.map((window) => `window_id=${window.id} pid=${window.pid} ${window.name} (${window.bundleId ?? "unknown"}) ${JSON.stringify(window.title)}`);
+        const lines = windows.map((window) => `window_id=${window.id} pid=${window.pid} ${window.name} (${window.bundleId ?? "unknown"}) ${JSON.stringify(window.title)}${args.include_offscreen ? ` on_screen=${window.onScreen ?? "unknown"}` : ""}`);
         if (lines.length === 0) lines.push("No readable windows on this desktop");
         if (reachable.length) lines.push(`Running with no window on this desktop (another desktop, minimised or hidden); open_app brings one forward: ${reachable.map((app) => `${app.name} (${app.bundleId ?? "unknown"})`).join(", ")}`);
         if (blocked) lines.push(`${blocked} app${blocked === 1 ? " is" : "s are"} blocked from view in Computer settings and not listed`);
         return { content: textContent(lines.join("\n")) };
       },
+    });
+    register<{ pid: number; window_id: number; action: WindowOperation }>("manage_window", "Manage exact window", "Explicitly restore, minimize, or request focus for one exact window. May change foreground/window state. No pointer or global-key fallback; acceptance and verified state are separate. Use include_offscreen discovery for eligible minimized windows.", { ...windowInput, action: windowOperationSchema }, {
+      kind: "action", lifecycle: true, needsWorkingApp: false,
+      target: async (agentId, args, _working, planned) => {
+        const window = (await engine.backgroundWindows(true)).find((candidate) => candidate.pid === args.pid && candidate.id === args.window_id);
+        if (!window) throw new Refusal("The selected window is unavailable; call list_windows with include_offscreen");
+        this.requireWindowScope(agentId, window);
+        if (planned?.window && JSON.stringify(planned.window) !== JSON.stringify(window)) throw new Refusal("The selected window changed while waiting; observe it again");
+        return { apps: [window], point: null, element: null, window };
+      },
+      describe: (args, target) => `${args.action} window ${args.window_id} of ${target.apps[0].name}`,
+      act: async (args, target) => { target.lifecycleResult = await engine.manageWindow(target.window!, args.action); },
     });
     const observe = async (agentId: string, args: { pid: number; window_id: number }, context: CallContext): Promise<BackgroundState> => {
       if (context.epoch !== this.epochOf(agentId)) throw new Refusal("This operation was revoked; start a new request");
@@ -1178,18 +1204,18 @@ export class ComputerMcp {
       chars: ({ text }) => text.length,
     });
 
-    register<{ keys: string; repeat?: number }>(
+    register<{ keys: string; repeat?: number; layout?: "physical-us" | "current" }>(
       "key",
       "Key press",
       "Press a physical US-layout key combination in the app you are working in: Return, Tab, cmd+s, cmd++ (Command-plus), ctrl+Page_Down, F1-F20, Help or keypad names such as KP_Enter and KP_Add. Shifted symbols add Shift. Use type for Unicode text.",
-      { keys: z.string().min(1).max(50), repeat: z.number().int().min(1).max(LIMITS.keyRepeat).optional(), screenshot: screenshotAfter },
+      { keys: z.string().min(1).max(50), repeat: z.number().int().min(1).max(LIMITS.keyRepeat).optional(), layout: z.enum(["physical-us", "current"]).optional(), screenshot: screenshotAfter },
       {
         kind: "action",
         needsWorkingApp: true,
         target: keyboardTarget,
-        alwaysAsks: ({ keys }) => canBeGlobalShortcut(keys),
+        alwaysAsks: ({ keys, layout }) => canBeGlobalShortcut(keys, layout),
         describe: ({ keys, repeat = 1 }) => `press ${keys}${repeat > 1 ? ` x${repeat}` : ""}`,
-        act: ({ keys, repeat = 1 }, { apps: [app] }) => engine.key(keys, repeat, receiverId(app), app.pid),
+        act: ({ keys, repeat = 1, layout }, { apps: [app] }) => layout === undefined ? engine.key(keys, repeat, receiverId(app), app.pid) : engine.key(keys, repeat, receiverId(app), app.pid, layout),
       },
     );
 

@@ -1,16 +1,25 @@
 // Fixed source shared by the real macOS adapter and the behavioral boundary tests.
 export const BACKGROUND_PROGRAM = String.raw`
 function runBackground(native, input) {
-  var windows = native.windows();
+  var windows = native.windows(Boolean(input.includeOffscreen || input.kind === 'manage'));
   if (input.kind === 'list') return { windows: windows };
   var window = windows.filter(function (w) { return w.pid === input.pid && w.id === input.windowId; })[0];
   if (!window) throw new Error('The selected window is gone; list_windows and read_window again');
   if (input.identity && (window.instance !== input.identity.instance || window.bundleId !== input.identity.bundleId || JSON.stringify(window.within) !== JSON.stringify(input.identity.within))) throw new Error('The selected process changed; read_window again');
-  var roots = native.roots(input.pid).filter(function (root) {
+  var retained = input.kind === 'manage' && native.retainedRoot ? native.retainedRoot(window) : null;
+  var roots = retained ? [retained] : native.roots(input.pid).filter(function (root) {
     var frame = native.describe(root).frame;
     return frame && Math.abs(frame[0] - window.x) < 1 && Math.abs(frame[1] - window.y) < 1 && Math.abs(frame[2] - window.width) < 1 && Math.abs(frame[3] - window.height) < 1;
   });
   if (roots.length !== 1) throw new Error('The accessibility window cannot be matched uniquely; nothing was done');
+  if (native.rememberRoot) native.rememberRoot(window, roots[0]);
+  if (input.kind === 'manage') {
+    if (JSON.stringify(window) !== JSON.stringify(input.window)) throw new Error('The selected window changed before lifecycle action; list_windows again');
+    var liveWindow = native.windows(true).filter(function(w) { return w.pid === window.pid && w.id === window.id; })[0];
+    if (!liveWindow || JSON.stringify(liveWindow) !== JSON.stringify(window)) throw new Error('The selected window changed before lifecycle action; nothing was done');
+    if (native.userActive && native.userActive(input.pid)) throw new Error('The user is active in this app; no lifecycle input was sent');
+    return native.manage(roots[0], window.pid, input.operation);
+  }
   var includeMenus = Boolean(input.includeMenus || (input.state && input.state.includeMenus));
   var offset = input.offset || 0, limit = input.limit || 200;
   var queue = [roots[0]], refs = [], elements = [], deadline = Date.now() + 5000, visited = 0, limited = false;
@@ -106,16 +115,32 @@ function writable(element, attribute) {
   var flag = Ref('bool');
   return $.AXUIElementIsAttributeSettable(element, $(attribute), flag) === 0 && Boolean(flag[0]);
 }
+// Exact AX references survive minimization, unlike window-server bounds. Never infer a new match.
+var retainedWindowRoots = {}, retainedWindowOrder = [];
+function windowRootKey(window) { return window.pid + ':' + window.instance + ':' + window.id; }
 var backgroundNative = {
-  windows: function () {
-    var raw = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))), out = [];
+  retainedRoot: function (window) {
+    var key = windowRootKey(window), ref = retainedWindowRoots[key];
+    if (!ref) return null;
+    var live = backgroundNative.roots(window.pid);
+    if (axText(ref, 'AXRole') !== 'AXWindow' || !live.some(function(candidate) { return Boolean($.CFEqual(candidate, ref)); })) { delete retainedWindowRoots[key]; return null; }
+    return ref;
+  },
+  rememberRoot: function (window, ref) {
+    var key = windowRootKey(window);
+    if (!retainedWindowRoots[key]) retainedWindowOrder.push(key);
+    retainedWindowRoots[key] = ref;
+    while (retainedWindowOrder.length > 256) delete retainedWindowRoots[retainedWindowOrder.shift()];
+  },
+  windows: function (includeOffscreen) {
+    var raw = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(includeOffscreen ? 0 : 1, 0))), out = [];
     for (var i = 0; i < raw.length; i++) {
       var w = raw[i], b = w.kCGWindowBounds;
       if (w.kCGWindowLayer !== 0 || b.Width < 1 || b.Height < 1) continue;
       var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(w.kCGWindowOwnerPID);
       if (app.isNil()) continue;
       if (app.launchDate.isNil()) continue;
-      out.push({ id: w.kCGWindowNumber, pid: w.kCGWindowOwnerPID, instance: String(app.launchDate.timeIntervalSince1970), name: ObjC.unwrap(app.localizedName) || '', bundleId: ObjC.unwrap(app.bundleIdentifier) || null, within: runningAppWithin(app), title: w.kCGWindowName || '', x: b.X, y: b.Y, width: b.Width, height: b.Height });
+      out.push({ id: w.kCGWindowNumber, pid: w.kCGWindowOwnerPID, instance: String(app.launchDate.timeIntervalSince1970), name: ObjC.unwrap(app.localizedName) || '', bundleId: ObjC.unwrap(app.bundleIdentifier) || null, within: runningAppWithin(app), title: w.kCGWindowName || '', x: b.X, y: b.Y, width: b.Width, height: b.Height, onScreen: Boolean(w.kCGWindowIsOnscreen) });
     }
     return out;
   },
@@ -151,6 +176,31 @@ var backgroundNative = {
     return $.AXUIElementSetAttributeValue(element, $(attribute), $(value));
   },
   perform: function (element, action) { return $.AXUIElementPerformAction(element, $(action)); },
+  manage: function (window, pid, operation) {
+    if (['restore', 'minimize', 'focus'].indexOf(operation) === -1) throw new Error('Unsupported window operation');
+    if (backgroundNative.userActive(pid)) throw new Error('The user is active in this app; no lifecycle input was sent');
+    var desired = operation === 'minimize';
+    var minimized = axAttribute(window, 'AXMinimized');
+    if (minimized === null) throw new Error('Window minimized state is unavailable; nothing was done');
+    if (Boolean(ObjC.unwrap(minimized)) !== desired && backgroundNative.set(window, 'AXMinimized', desired) !== 0) throw new Error('Window state request failed; effect may be partial, inspect before retrying');
+    if (operation === 'focus') {
+      if (writable(window, 'AXMain') && $.AXUIElementSetAttributeValue(window, $('AXMain'), $(true)) !== 0) throw new Error('Window main request failed; effect may be partial');
+      if ($.AXUIElementPerformAction(window, $('AXRaise')) !== 0) throw new Error('Window raise request failed; effect may be partial');
+      var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+      if (app.isNil() || !app.activateWithOptions(0)) throw new Error('App did not accept activation; window may already have changed');
+    }
+    var deadline = Date.now() + 1000, verified = false;
+    do {
+      var after = axAttribute(window, 'AXMinimized');
+      verified = after !== null && Boolean(ObjC.unwrap(after)) === desired;
+      if (operation === 'focus') {
+        var focused = axAttribute($.AXUIElementCreateApplication(pid), 'AXFocusedWindow');
+        verified = verified && focused !== null && Boolean($.CFEqual(focused, window)) && backgroundNative.status().pid === pid;
+      }
+      if (!verified && Date.now() < deadline) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
+    } while (!verified && Date.now() < deadline);
+    return { accepted: true, verified: verified };
+  },
   range: function (element, range, text) {
     var value = axAttribute(element, 'AXValue');
     if (value === null || range[0] + range[1] > String(ObjC.unwrap(value)).length) throw new Error('The text range is outside the current value');

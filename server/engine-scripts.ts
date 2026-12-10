@@ -177,6 +177,13 @@ function requireReceiver(receiver, receiverPid, done, total, what) {
   if (front !== receiver) throw new Error((front || 'No app') + ' is in front instead of ' + receiver + '; ' + what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : ' presses'));
   if (receiverPid !== undefined && app.processIdentifier !== receiverPid) throw new Error('The foreground process changed instead of ' + receiverPid + '; ' + what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : ' presses'));
 }
+function requireInputSource(expected) {
+  if (expected === undefined) return;
+  ObjC.import('Carbon');
+  var source=$.TISCopyCurrentKeyboardInputSource();
+  var current=ObjC.unwrap(ObjC.castRefToObject($.TISGetInputSourceProperty(source,$.kTISPropertyInputSourceID)));
+  if (current !== expected) throw new Error('Keyboard input source changed; resolve the shortcut again before input');
+}
 function postKey(code, down, flags, unit) {
   var e = $.CGEventCreateKeyboardEvent(null, code, down);
   if (unit !== undefined) {
@@ -199,6 +206,7 @@ function run(argv) {
   } else if (a.kind === 'key') {
     for (var r = 0; r < a.repeat; r++) {
       requireReceiver(a.receiver, a.receiverPid, r, a.repeat, 'key presses');
+      requireInputSource(a.sourceId);
       postKey(a.code, true, a.flags);
       postKey(a.code, false, a.flags);
       delay(0.03);
@@ -436,7 +444,33 @@ function run(argv) {
   return JSON.stringify({ observations: output, cut: cut });
 }`;
 
-export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, offscreenApps, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity, recognizeText } as const;
+const resolveKey = String.raw`
+function run(argv) {
+  ObjC.import('AppKit');
+  ObjC.import('Carbon');
+  var a=JSON.parse(argv[0]);
+  function sourceId() {var s=$.TISCopyCurrentKeyboardInputSource();return ObjC.unwrap(ObjC.castRefToObject($.TISGetInputSourceProperty(s,$.kTISPropertyInputSourceID)));}
+  var activeSource=$.TISCopyCurrentKeyboardInputSource();
+  var sourceType=ObjC.unwrap(ObjC.castRefToObject($.TISGetInputSourceProperty(activeSource,$.kTISPropertyInputSourceType)));
+  if(sourceType!=='TISTypeKeyboardLayout') throw new Error('Current shortcut resolution requires a direct keyboard layout, not a composition input method');
+  var id=sourceId(), found=null;
+  if (a.code !== undefined) found={code:a.code,flags:a.flags,sourceId:id};
+  else {
+    for(var shift=0;shift<2 && found===null;shift++) {
+      for(var code=0;code<128;code++) {
+        var event=$.NSEvent.keyEventWithTypeLocationModifierFlagsTimestampWindowNumberContextCharactersCharactersIgnoringModifiersIsARepeatKeyCode(10,{x:0,y:0},0,0,0,null,'','',false,code);
+        if(event.isNil()) continue;
+        var translated=event.charactersByApplyingModifiers(shift ? 131072 : 0);
+        if(!translated.isNil() && ObjC.unwrap(translated)===a.key) {found={code:code,flags:a.flags | (shift ? 131072 : 0),sourceId:id};break;}
+      }
+    }
+  }
+  if(sourceId()!==id) throw new Error('Keyboard input source changed during shortcut resolution');
+  if(found===null) throw new Error('The active keyboard source cannot resolve this printable shortcut; use explicit physical-us or type text');
+  return JSON.stringify(found);
+}`;
+
+export const SCRIPTS = { status, windowAt, pointer, keyboard, activate, resolveApp, offscreenApps, uiSnapshot, windowsOf, onScreenWindows, compose, promptAccessibility, background, humanActivity, recognizeText, resolveKey } as const;
 export type ScriptName = keyof typeof SCRIPTS;
 
 // One long-lived osascript that runs the fixed programs above on request, so each call costs about

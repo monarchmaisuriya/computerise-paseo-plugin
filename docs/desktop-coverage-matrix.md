@@ -107,3 +107,5 @@ Inject Stop, Off, manual pause, mode downgrade, client cancellation, observation
 ## Execution status
 
 Only the synthetic canvas-label text mechanism has five repeated fixture successes in this increment. The benchmark itself has not been executed. No completion percentage is calculated from mechanism probes. See desktop-coverage-feasibility.md for measurements, one existing live-test failure and unavailable equipment.
+
+Development update: server/test-coverage-results.ts and server/coverage-results.test.ts validate frozen-denominator accounting. They reject duplicate/missing-evidence runs and require all 300 records per configuration before evaluating the 285 verified threshold. Accounting tests are not desktop scenario executions. Native mechanism checks now also include primary-display capture dimensions, synthetic negative-origin masking, exact two-window minimize/restore and read-only current-layout resolution. They are not substituted for the full matrix. Physical secondary displays, input-method composition and robust held-gesture lifecycle remain incomplete.

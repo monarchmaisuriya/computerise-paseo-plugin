@@ -137,6 +137,14 @@ describe.runIf(process.env.COMPUTERISE_LIVE === "1")("the engine on this Mac", (
     await expect(engine.key("Return", 1, front!.bundleId!, wrongPid)).rejects.toThrow("key presses stopped after 0 of 1 presses");
   });
 
+  it("resolves a current-layout printable shortcut without posting keys", async () => {
+    const result = await engine.resolveKey("cmd+a");
+    expect(result.code).toBeGreaterThanOrEqual(0);
+    expect(result.code).toBeLessThanOrEqual(127);
+    expect(result.flags & 0x100000).toBe(0x100000);
+    expect(result.sourceId.length).toBeGreaterThan(0);
+  });
+
   it("captures an explicit primary display with decoded dimensions matching its logical geometry", async () => {
     const status = await engine.status();
     const display = status.displays?.[0];

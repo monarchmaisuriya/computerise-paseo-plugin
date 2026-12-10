@@ -1,0 +1,62 @@
+{
+  "scope": "Development display/window/direct-layout increment; not universal coverage or release certification",
+  "records": [
+    {
+      "log": "displays-final-checked.log",
+      "sha256": "a70940318e9428b1b1aa20fea8ef5f7b08a59694a7441a91fc94629578456f3f",
+      "output": "\n> computerise@0.17.0 test\n> vitest run\n\n\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-displays\n\n\n Test Files  25 passed | 3 skipped (28)\n      Tests  506 passed | 29 skipped (535)\n   Start at  16:03:08\n   Duration  23.11s (transform 2.11s, setup 0ms, import 4.69s, tests 29.89s, environment 1ms)\n\n"
+    },
+    {
+      "log": "displays-native-final.log",
+      "sha256": "f99413bcd0eaa526f361adf52b73196e47934a640db9551067e555dc162ac75e",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-displays\n\n\n Test Files  1 passed (1)\n      Tests  2 passed | 13 skipped (15)\n   Start at  16:00:26\n   Duration  1.64s (transform 85ms, setup 0ms, import 158ms, tests 1.41s, environment 0ms)\n\n"
+    },
+    {
+      "log": "lifecycle-two-window.log",
+      "sha256": "a5e93bad950a5c194134f31288a361a93b95a63f0b6c82f0caf3e0267a5a9220",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-displays\n\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n   Start at  16:31:14\n   Duration  3.50s (transform 45ms, setup 0ms, import 91ms, tests 3.34s, environment 0ms)\n\n"
+    },
+    {
+      "log": "lifecycle-native.log",
+      "sha256": "af4db3e8cb3551e78254a34c1cb453f26e0b038438d47b0506e0ffa62b241749",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-displays\n\n \u276f server/background.live.test.ts (1 test | 1 failed) 2690ms\n     \u00d7 reads, replaces, inserts, and presses a native control without taking foreground or pointer 2689ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  server/background.live.test.ts > background control on macOS > reads, replaces, inserts, and presses a native control without taking foreground or pointer\nAssertionError: expected { accepted: true, \u2026(2) } to deeply equal { accepted: true, \u2026(2) }\n\n- Expected\n+ Received\n\n  {\n    \"accepted\": true,\n    \"foregroundChanged\": false,\n-   \"pointerChanged\": false,\n+   \"pointerChanged\": true,\n  }\n\n \u276f server/background.live.test.ts:41:91\n     39|       let state = await engine.backgroundRead(window);\n     40|       const field = state.elements.findIndex((element) => element.role\u2026\n     41|       expect(await engine.backgroundAct(state, field, \"set_value\", \"ba\u2026\n       |                                                                                           ^\n     42|       state = await engine.backgroundRead(window);\n     43|       expect(state.elements[field - 1].value).toBe(\"background updated\u2026\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/1]\u23af\n\n\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n   Start at  16:08:36\n   Duration  2.85s (transform 46ms, setup 0ms, import 88ms, tests 2.69s, environment 0ms)\n\n"
+    },
+    {
+      "log": "desktop-native-guard-fixed.log",
+      "sha256": "0f77213489eb4c0abc7f6e309b10de18c4f746d041a93bf1af6c175141dab193",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-displays\n\n\n Test Files  1 passed (1)\n      Tests  3 passed | 13 skipped (16)\n   Start at  16:35:30\n   Duration  1.58s (transform 64ms, setup 0ms, import 117ms, tests 1.40s, environment 0ms)\n\n"
+    },
+    {
+      "log": "layout-final-guard.log",
+      "sha256": "13db74ec821f2e32e6fb39c2af35ae2a5e9f669647b5ba76192fe9dfdbe13bc7",
+      "output": "\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-displays\n\n\n Test Files  3 passed (3)\n      Tests  31 passed (31)\n   Start at  16:35:32\n   Duration  112ms (transform 55ms, setup 0ms, import 80ms, tests 17ms, environment 0ms)\n\n"
+    },
+    {
+      "log": "desktop-safe-final.log",
+      "sha256": "1403a7d650f65c2a27a03913befff8221bcce1283fd6d901990f19124521ab20",
+      "output": "\n> computerise@0.17.0 test\n> vitest run\n\n\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-displays\n\n\n Test Files  27 passed | 4 skipped (31)\n      Tests  536 passed | 31 skipped (567)\n   Start at  16:34:15\n   Duration  23.46s (transform 2.10s, setup 0ms, import 4.78s, tests 30.15s, environment 2ms)\n\n"
+    },
+    {
+      "log": "desktop-safe-types.log",
+      "sha256": "0b8a7861eff4056b3ccf291afbada32e799a0db4c6603757f8cbeddf5a0faa84",
+      "output": "\n> computerise@0.17.0 typecheck\n> tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.server.json\n\n"
+    },
+    {
+      "log": "desktop-publication-full.log",
+      "sha256": "4b51f104a419667263487b79476795cb4c5471265235b58bdb71f6bda9b6d941",
+      "output": "\n> computerise@0.17.0 test\n> vitest run\n\n\n RUN  v4.1.12 /Users/monarchmaisuriya/Experiment/computerise-displays\n\n\n Test Files  27 passed | 4 skipped (31)\n      Tests  536 passed | 31 skipped (567)\n   Start at  16:36:28\n   Duration  23.76s (transform 1.89s, setup 0ms, import 4.47s, tests 30.47s, environment 1ms)\n\n"
+    },
+    {
+      "log": "desktop-publication-types.log",
+      "sha256": "0b8a7861eff4056b3ccf291afbada32e799a0db4c6603757f8cbeddf5a0faa84",
+      "output": "\n> computerise@0.17.0 typecheck\n> tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.server.json\n\n"
+    }
+  ],
+  "open": [
+    "Physical secondary/mixed-scale/rotated input not verified",
+    "Full 60-scenario x5 benchmark not run",
+    "Held-gesture cleanup ownership protocol blocked; attempted unsafe implementation removed",
+    "Composition input not implemented; current-layout mode rejects composition sources",
+    "Historical background pointer movement remains unattributed; native failure retained"
+  ]
+}
