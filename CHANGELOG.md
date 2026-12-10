@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1] - 2026-12-10
+
+- Match computer approval cards to Paseo's neutral outlined permission actions, normal interface typography, Check/X icons, hover feedback and compact stacked touch controls.
+- Keep decisions request-owned across rapid presses, in-flight updates, errors and replacement cards. A successful response remains disabled until the server resolves the request.
+- Clarify that an Ask-mode foreground tool call requests the existing Allow/Deny card; it does not need a second plain-chat permission question. Refresh this guidance for equipped existing sessions without changing seats, saved modes or tool policy. Automatic/Bypass foreground permission boundaries remain unchanged.
+- Patch release is based on v0.17.0 and excludes unreleased display/window/layout development.
+
 ## [0.17.0] - 2026-12-10
 
 - Add optional `ocr: true` on screenshots and zooms. Apple Vision recognizes text from the exact already-authorized image and returns bounded text, confidence and image-local top-left rectangles. No extra capture, actionable element IDs or automatic input is introduced; calls without OCR retain their existing behavior.
