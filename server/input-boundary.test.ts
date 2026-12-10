@@ -3,6 +3,16 @@ import { describe, expect, it } from "vitest";
 import { SCRIPTS } from "./engine-scripts";
 
 describe("the fixed input scripts at the macOS boundary", () => {
+  it("posts no events when the native display layout differs from the immutable observation", () => {
+    const posts: unknown[] = [];
+    const script = `${SCRIPTS.pointer}\ndesktopDisplays = function () { return [{id:1,x:0,y:0,width:800,height:600,scale:1}]; };\nrun([JSON.stringify(input)]);`;
+    expect(() => runInNewContext(script, {
+      ObjC: { import() {} },
+      $: { CGEventPost: (...args: unknown[]) => posts.push(args) },
+      input: { action: "move", x: 50, y: 50, expect: [], layout: [{ id: 1, x: 0, y: 0, width: 800, height: 600, scale: 2 }] },
+    })).toThrow("display layout changed before input");
+    expect(posts).toEqual([]);
+  });
   it.each(["text", "key"])("stops %s when another process of the same app comes forward", (kind) => {
     const posts: unknown[] = [];
     let reads = 0;

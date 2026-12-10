@@ -9,7 +9,8 @@ import { MODE_DESCRIPTIONS } from "../shared/modes";
 import { type Approvals, type ApprovalScopes, singleApp } from "./approvals";
 import type { AuditLog } from "./audit";
 import { center, describeChange, describeElement, type ElementTables, type ExpectedElement, matchLive, pickElement } from "./elements";
-import { type Capture, LIMITS, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot } from "./engine";
+import { activeDisplays, type Capture, LIMITS, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot } from "./engine";
+import { layoutKey, selectDisplay } from "./displays";
 import { canBeGlobalShortcut } from "./keys";
 import { type AppRef, blockLevel, type ControlStore, type Failsafe, type Lease, LeaseHeldError, MODE_RANK, type RateLimiter } from "./policy";
 import type { Seats } from "./seats";
@@ -93,6 +94,7 @@ class Refusal extends Error {}
 
 type ReadSpec<A> = {
   kind: "read";
+  observesCoordinates?: true;
   background?: true;
   run(agentId: string, args: A, status: ScreenStatus, settings: Settings): Promise<{ content: Content[]; accepted?(): void }>;
 };
@@ -216,6 +218,7 @@ function wantsScreenshot(args: unknown): boolean {
 }
 
 export class ComputerMcp {
+  private readonly observedLayouts = new Map<string, ReturnType<typeof activeDisplays>>();
   // Each agent's current operation epoch. Epochs come from one counter and are never reused, so an
   // agent forgotten on archive gets a new one that no operation started before matches.
   private readonly operationEpochs = new Map<string, number>();
@@ -247,6 +250,7 @@ export class ComputerMcp {
     return state;
   }
   revoke(agentId: string): void {
+    this.observedLayouts.delete(agentId);
     this.operationEpochs.set(agentId, ++this.lastEpoch);
     this.clearBackground(agentId);
     this.options.approvals.cancelFor(agentId);
@@ -285,7 +289,7 @@ export class ComputerMcp {
   // Tool calls still running, by seat and request id. Each POST gets its own MCP server, so a
   // client's cancellation arrives at a server that never saw the call and must find it here.
   private readonly running = new Map<string, AbortController>();
-  private readonly screenshotSpec: ReadSpec<{ ocr?: boolean }>;
+  private readonly screenshotSpec: ReadSpec<{ ocr?: boolean; display_id?: number }>;
 
   private async captureText(shot: Capture, enabled: boolean | undefined): Promise<Content[]> {
     if (!enabled) return [];
@@ -296,11 +300,13 @@ export class ComputerMcp {
   constructor(private readonly options: ComputerMcpOptions) {
     this.screenshotSpec = {
       kind: "read",
+      observesCoordinates: true,
       run: async (agentId, args, status, settings) => {
         const pid = capturedPid(status, settings);
+        const display = selectDisplay(activeDisplays(status), args.display_id);
         let recognized: Content[] = [];
         const { shot, note } = await this.hidingCapture(agentId, settings, async (hide) => {
-          const shot = await options.engine.screenshot(pid, hide);
+          const shot = await options.engine.screenshot(pid, hide, args.display_id);
           recognized = await this.captureText(shot, args.ocr);
           return shot;
         });
@@ -309,7 +315,8 @@ export class ComputerMcp {
         return {
           content: [
             { type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" },
-            { type: "text", text: `Main display, ${shot.width} x ${shot.height} points; front app: ${front}; pointer at ${at(status.cursor)}${scope}${note}` },
+            { type: "text", text: `${args.display_id === undefined ? "Main display" : `Display ${display.id}`}, ${shot.width} x ${shot.height} points; front app: ${front}; pointer at ${at(status.cursor)}${scope}${note}` },
+            ...(args.display_id === undefined ? [] : textContent(`Display ${display.id}; global origin (${display.x}, ${display.y}); add this origin to image-local point coordinates before pointer input`)),
             ...recognized,
           ],
           accepted: () => options.panel?.screenshot(agentId, shot.jpeg, shot.width, shot.height),
@@ -332,11 +339,13 @@ export class ComputerMcp {
   private async hidingCapture(agentId: string, settings: Settings, capture: (hide: Rect[]) => Promise<Capture>): Promise<{ shot: Capture; note: string }> {
     const mode = this.requireRunning(agentId);
     const generation = this.backgroundGeneration;
+    const displayLayout = layoutKey(activeDisplays(await this.options.engine.status()));
     const hide = await this.hiddenWindows(agentId, settings);
     const shot = await capture(hide);
     const key = (rects: Rect[]) => JSON.stringify(rects.map(({ x, y, width, height }) => [x, y, width, height]).sort());
     if (key(await this.hiddenWindows(agentId, settings)) !== key(hide)) throw new Refusal("A hidden app's window moved or appeared while capturing; take the screenshot again");
     if (this.requireRunning(agentId) !== mode || generation !== this.backgroundGeneration) throw new Refusal("Capture access changed while reading; take a new screenshot");
+    if (layoutKey(activeDisplays(await this.options.engine.status())) !== displayLayout) throw new Refusal("Display layout changed during capture; take a fresh screenshot");
     return { shot, note: hide.length > 0 ? "; windows of apps hidden from view are blacked out" : "" };
   }
 
@@ -345,6 +354,7 @@ export class ComputerMcp {
   private controlsSpec(max: number, report: (front: NonNullable<ScreenStatus["front"]>, snapshot: UiSnapshot) => string): ReadSpec<Record<string, never>> {
     return {
       kind: "read",
+      observesCoordinates: true,
       run: async (agentId, _args, status) => {
         const front = status.front;
         if (!front) throw new Refusal("No app is in front");
@@ -379,6 +389,7 @@ export class ComputerMcp {
     this.options.scopes.clearAll();
     this.options.elements.clearAll();
     this.options.lease.releaseAll();
+    this.observedLayouts.clear();
     this.options.engine.interrupt();
     if (persistenceError) throw persistenceError;
   }
@@ -486,9 +497,11 @@ export class ComputerMcp {
     if (this.effectiveScope(agentId)) throw new Refusal("Foreground capture is outside this agent's current window restrictions");
     if (after.front && this.appBlock(agentId, after.front, finalSettings) === "no-view") throw new Refusal(`${appLabel(after.front)} is blocked from view`);
     if (after.front?.pid !== front?.pid || after.front?.bundleId !== front?.bundleId) throw new Refusal("The screen changed while reading; try again");
+    if (layoutKey(activeDisplays(after)) !== layoutKey(activeDisplays(status))) throw new Refusal("Display layout changed while reading; take a fresh screenshot");
     // Input goes where the agent chose to look or what it opened; an automatic read after an action
     // (for example while an app opened by open_app is still launching) never redirects it.
     if (front && !afterAction) this.options.lease.setWorkingApp(agentId, { bundleId: front.bundleId, name: front.name, within: front.within, pid: front.pid });
+    if (!afterAction && spec.observesCoordinates) this.observedLayouts.set(agentId, activeDisplays(after));
     result.accepted?.();
     return { content: result.content, target: front?.bundleId ?? null };
   }
@@ -536,6 +549,7 @@ export class ComputerMcp {
       }
       if (!sameApps(planned.apps, actual.apps)) throw new Refusal("The screen changed while waiting; take a new screenshot");
       const executionStatus = await this.options.engine.status();
+      if (actual.point || (actual.apps.length > 1 && !actual.background)) this.requireObservedLayout(agentId, executionStatus);
       const executionSettings = await this.options.settings();
       if (!spec.background && this.effectiveScope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
       this.requireRunning(agentId);
@@ -668,13 +682,21 @@ export class ComputerMcp {
     return this.act(agentId, mode, spec, args, settings, turn, context);
   }
 
+  private requireObservedLayout(agentId: string, status: ScreenStatus): void {
+    const observed = this.observedLayouts.get(agentId);
+    if (observed !== undefined && layoutKey(observed) !== layoutKey(activeDisplays(status))) throw new Refusal("Display layout changed since observation; take a fresh screenshot");
+  }
+
   private async statusReport(agentId: string): Promise<string> {
     const { control, lease, engine, elements } = this.options;
     const mode = control.mode(agentId);
     const holder = lease.holderId();
     let accessibility: string;
+    let displayReport = "unavailable";
     try {
-      accessibility = (await engine.status()).trusted ? "granted" : "missing; the user grants it to Paseo in System Settings > Privacy & Security > Accessibility, or from the Computer panel";
+      const status = await engine.status();
+      accessibility = status.trusted ? "granted" : "missing; the user grants it to Paseo in System Settings > Privacy & Security > Accessibility, or from the Computer panel";
+      displayReport = activeDisplays(status).map((display) => `id=${display.id} origin=${display.x},${display.y} size=${display.width}x${display.height} scale=${display.scale}`).join("; ");
     } catch (error) {
       accessibility = `unknown (${error instanceof Error ? error.message : String(error)})`;
     }
@@ -689,6 +711,7 @@ export class ComputerMcp {
       `Screen Recording: ${recording === "granted" ? "granted" : recording === "missing" ? "missing; the user grants it to Paseo in System Settings > Privacy & Security > Screen Recording, then reopens Paseo" : "not checked yet; the user can check it in the Computer panel"}`,
       `Working app: ${working ? appLabel(working) : "none; take a screenshot or ui_snapshot first"}`,
       `Element numbers: ${table ? `${table.elements.length} controls from ${table.app.name}` : "none; call ui_snapshot"}`,
+      `Displays (global points): ${displayReport}`,
     ].join("\n");
   }
 
@@ -942,9 +965,11 @@ export class ComputerMcp {
     // acting, the control's window is read again and must still list that control under the number
     // the user approved; the point then comes from that fresh read.
     const pointerTarget = async (agentId: string, { x, y, element }: PointerArgs, _working: AppRef | null, planned: Target | null): Promise<Target> => {
+      this.requireObservedLayout(agentId, await engine.status());
+      const layout = planned?.apps[0]?.layout ?? this.observedLayouts.get(agentId);
       if (element === undefined) {
         if (x === undefined || y === undefined) throw new Refusal(ELEMENT_OR_POINT);
-        return { apps: [await this.appAt({ x, y })], point: { x, y }, element: null };
+        return { apps: [{ ...await this.appAt({ x, y }), ...(layout ? { layout } : {}) }], point: { x, y }, element: null };
       }
       if (x !== undefined || y !== undefined) throw new Refusal(ELEMENT_OR_POINT);
       let expected: ExpectedElement;
@@ -968,7 +993,7 @@ export class ComputerMcp {
       const point = center(frame);
       const app = await this.appAt(point);
       if (app.bundleId !== expected.app.bundleId) throw new Refusal(`Element ${element} is not on ${expected.app.name}'s window at ${at(point)}: ${app.name} is there`);
-      return { apps: [app], point, element: expected, live: liveRead };
+      return { apps: [{ ...app, ...(layout ? { layout } : {}) }], point, element: expected, live: liveRead };
     };
     // Keyboard input goes to the front app; before approval that is meant to be the working app.
     const keyboardTarget = async (agentId: string, _args: unknown, working: AppRef | null, planned: Target | null): Promise<Target> => {
@@ -989,7 +1014,7 @@ export class ComputerMcp {
       { kind: "info", run: async (agentId) => textContent(await this.statusReport(agentId)) },
     );
 
-    register("screenshot", "Screenshot", "Capture the main display. The image is at point size. Optional ocr returns recognized text and image-local boxes from these same pixels; labels are observations, not actionable element IDs.", { ocr: z.boolean().optional() }, this.screenshotSpec);
+    register("screenshot", "Screenshot", "Capture the primary display or an explicit display_id from status. Image is point-sized; add its reported global origin to image-local points for input. Optional ocr returns image-local text boxes, not element IDs.", { ocr: z.boolean().optional(), display_id: z.number().int().positive().optional() }, this.screenshotSpec);
 
     register<Record<string, never>>("cursor_position", "Pointer position", "Report where the pointer is and which app is in front.", {}, {
       kind: "read",
@@ -1013,18 +1038,20 @@ export class ComputerMcp {
       },
     );
 
-    register<{ region: [number, number, number, number]; ocr?: boolean }>(
+    register<{ region: [number, number, number, number]; ocr?: boolean; display_id?: number }>(
       "zoom",
       "Zoom",
       "Capture a region of the main display at full pixel resolution, to read small text.",
-      { region: z.array(z.number().int()).length(4).describe("[x0, y0, x1, y1] in points"), ocr: z.boolean().optional() },
+      { region: z.array(z.number().int()).length(4).describe("[x0, y0, x1, y1] in global points"), ocr: z.boolean().optional(), display_id: z.number().int().positive().optional() },
       {
         kind: "read",
-        run: async (agentId, { region, ocr }, status, settings) => {
+        observesCoordinates: true,
+        run: async (agentId, { region, ocr, display_id }, status, settings) => {
           const pid = capturedPid(status, settings);
+          const display = selectDisplay(activeDisplays(status), display_id);
           let recognized: Content[] = [];
           const { shot, note } = await this.hidingCapture(agentId, settings, async (hide) => {
-            const shot = await engine.zoom(region, pid, hide);
+            const shot = await engine.zoom(region, pid, hide, display_id);
             recognized = await this.captureText(shot, ocr);
             return shot;
           });
@@ -1032,6 +1059,7 @@ export class ComputerMcp {
             content: [
               { type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" },
               { type: "text", text: `Region [${region.join(", ")}], ${shot.width} x ${shot.height} pixels${note}` },
+              ...(display_id === undefined ? [] : textContent(`Display ${display.id}; image origin in global points (${region[0]}, ${region[1]}); ${display.scale} image pixels per logical point`)),
               ...recognized,
             ],
           };
@@ -1046,6 +1074,7 @@ export class ComputerMcp {
       { max_elements: z.number().int().min(1).max(LIMITS.snapshotElements).optional() },
       {
         kind: "read",
+        observesCoordinates: true,
         run: (agentId, { max_elements }, status, settings) =>
           this.controlsSpec(max_elements ?? SNAPSHOT_ELEMENTS, (front, snapshot) => {
             const lines = snapshot.elements.map((element, i) => {
@@ -1105,7 +1134,13 @@ export class ComputerMcp {
       kind: "action",
       needsWorkingApp: true,
       scopable: true,
-      target: async (_agentId, { from, to }) => ({ apps: [await this.appAt({ x: from[0], y: from[1] }), await this.appAt({ x: to[0], y: to[1] })], point: null, element: null }),
+      target: async (agentId, { from, to }, _working, planned) => {
+        this.requireObservedLayout(agentId, await engine.status());
+        const layout = planned?.apps[0]?.layout ?? this.observedLayouts.get(agentId);
+        const start = await this.appAt({ x: from[0], y: from[1] });
+        const end = await this.appAt({ x: to[0], y: to[1] });
+        return { apps: [{ ...start, ...(layout ? { layout } : {}) }, { ...end, ...(layout ? { layout } : {}) }], point: null, element: null };
+      },
       describe: ({ from, to }, { apps: [start, end] }) => `drag from ${at({ x: from[0], y: from[1] })} on ${start.name} to ${at({ x: to[0], y: to[1] })} on ${end.name}`,
       act: ({ from, to }, { apps: [fromApp, toApp] }) => engine.drag({ x: from[0], y: from[1] }, { x: to[0], y: to[1] }, { from: fromApp, to: toApp }),
       after: (_agentId, { to }) => failsafe.notePlaced({ x: to[0], y: to[1] }),

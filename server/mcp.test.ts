@@ -158,6 +158,56 @@ describe("the computer MCP endpoint", () => {
     expect(mac.calls.filter((entry) => entry.method === "key")).toHaveLength(1);
   });
 
+  it("reports selected display origin and forwards its exact identity to capture", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }, { id: 2, x: -1920, y: 0, width: 1920, height: 1080, scale: 1 }];
+    expect(await call(client, "screenshot", { display_id: 2 })).toMatchObject({ isError: false, text: expect.stringContaining("global origin (-1920, 0)") });
+    expect(mac.calls.find((entry) => entry.method === "screenshot")?.args).toEqual([null, [], 2]);
+    expect(await call(client, "status")).toMatchObject({ text: expect.stringContaining("id=2 origin=-1920,0") });
+  });
+
+  it("refuses coordinate input after observed display topology changes", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }];
+    await call(client, "screenshot");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 1 }];
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("layout changed") });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+  });
+
+  it("does not let a pointer-position read refresh stale screenshot layout", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }];
+    await call(client, "screenshot");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 1 }];
+    expect(await call(client, "cursor_position")).toMatchObject({ isError: false });
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("layout changed") });
+    expect(mac.calls.filter((entry) => entry.method === "click")).toEqual([]);
+  });
+
+  it("does not refresh the action's observed layout during a pre-input control read", async () => {
+    const client = await agent("agent-x", "bypass");
+    const layout = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }];
+    mac.screen.displays = layout;
+    await call(client, "screenshot");
+    mac.engine.uiSnapshot = async () => { mac.screen.displays = [{ ...layout[0], scale: 1 }]; return { elements: [], cut: false }; };
+    mac.engine.click = async (_point, _options, owner) => {
+      expect(owner.layout).toEqual(layout);
+      throw new Error("Display layout changed since observation");
+    };
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("layout changed") });
+  });
+
+  it("refuses a display-layout change during capture OCR before disclosing the image", async () => {
+    const client = await agent("agent-x", "bypass");
+    mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 2 }];
+    mac.engine.recognizeCapture = async () => { mac.screen.displays = [{ id: 1, x: 0, y: 0, width: 1512, height: 982, scale: 1 }]; return { cut: false, observations: [{ text: "stale-layout-text", confidence: 1, frame: [0, 0, 10, 10] }] }; };
+    const result = await call(client, "screenshot", { ocr: true });
+    expect(result).toMatchObject({ isError: true, text: expect.stringContaining("layout changed") });
+    expect(result.text).not.toContain("stale-layout-text");
+    expect(result.content.some((part) => part.type === "image")).toBe(false);
+  });
+
   it("recognizes exactly the returned screenshot bytes only when requested", async () => {
     const client = await agent("agent-x", "bypass");
     let recognized: Buffer | undefined;
@@ -922,6 +972,7 @@ describe("the computer MCP endpoint", () => {
           "Screen Recording: not checked yet; the user can check it in the Computer panel",
           "Working app: none; take a screenshot or ui_snapshot first",
           "Element numbers: none; call ui_snapshot",
+          "Displays (global points): id=1 origin=0,0 size=1512x982 scale=2",
         ].join("\n"),
       );
       expect(mac.calls.map((entry) => entry.method)).toEqual(["status"]);

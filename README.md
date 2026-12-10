@@ -68,6 +68,12 @@ Screenshots capture the full main display by default. Turn on **Show agents only
 
 ## Development
 
+### Display-aware coordinates (development)
+
+`status` lists active display IDs, global origins, logical sizes and scale factors. `screenshot` and `zoom` accept an optional `display_id`; omitting it keeps primary-display capture. Explicit screenshots report the selected image's global origin: add that origin to image-local point coordinates before pointer input. Zoom regions remain global logical points, while zoom image coordinates and OCR boxes are image-local pixels at the selected display's scale.
+
+Pointer coordinates are global logical points and may be negative on displays left of or above the primary. Gaps between displays are not valid targets. Display-layout changes invalidate prior foreground observations and are checked again by the native input boundary; take a fresh screenshot or accessibility snapshot. Capture never silently falls back to another display. Existing app blocks, scope rules, masking, Stop and cancellation still apply. This development increment has synthetic multi-display coverage and real primary-display/mask-pixel checks; physical secondary-display and mixed-scale input are not yet certified.
+
 ### Optional text recognition
 
 `screenshot` and `zoom` accept `ocr: true` to append locally recognized text from the same image already authorized by the capture policy. Calls without it are unchanged. The appended JSON labels its coordinate space `image-top-left` and includes image dimensions, `cut`, and observations with text, confidence and `[x, y, width, height]` frames. Zoom frames are local to the returned zoom image, not desktop coordinates. No actionable element numbers are created and no input is sent.

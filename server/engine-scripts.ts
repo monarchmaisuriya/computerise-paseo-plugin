@@ -24,11 +24,27 @@ function runningAppWithin(app) {
   return enclosingBundleIds(ObjC.unwrap(app.bundleURL.path));
 }`;
 
+const DISPLAY_LAYOUT = String.raw`
+function desktopDisplays() {
+  var screens = $.NSScreen.screens, height = screens.objectAtIndex(0).frame.size.height, out = [];
+  for (var i = 0; i < screens.count; i++) {
+    var s = screens.objectAtIndex(i);
+    out.push({ id: Number(ObjC.unwrap(s.deviceDescription.objectForKey('NSScreenNumber'))),
+      x: s.frame.origin.x, y: height - s.frame.origin.y - s.frame.size.height,
+      width: s.frame.size.width, height: s.frame.size.height, scale: s.backingScaleFactor });
+  }
+  return out;
+}
+function displayLayoutKey(displays) {
+  return JSON.stringify({primary:displays[0].id,displays:displays.slice().sort(function(a,b) { return a.id-b.id; })});
+}`;
+
 const status = String.raw`
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ObjC.import('ApplicationServices');
 ${ENCLOSING_APPS}
+${DISPLAY_LAYOUT}
 function run() {
   var p = $.CGEventGetLocation($.CGEventCreate(null));
   var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -45,7 +61,8 @@ function run() {
     trusted: $.AXIsProcessTrusted(),
     cursor: { x: p.x, y: p.y },
     front: front,
-    display: { width: screen.frame.size.width, height: screen.frame.size.height, scale: screen.backingScaleFactor }
+    display: { width: screen.frame.size.width, height: screen.frame.size.height, scale: screen.backingScaleFactor },
+    displays: desktopDisplays()
   });
 }`;
 
@@ -82,6 +99,7 @@ ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ${ENCLOSING_APPS}
 ${WINDOW_OWNER_AT}
+${DISPLAY_LAYOUT}
 function run(argv) {
   var input = JSON.parse(argv[0]);
   return JSON.stringify(windowOwnerAt(input.x, input.y));
@@ -97,6 +115,7 @@ ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ${ENCLOSING_APPS}
 ${WINDOW_OWNER_AT}
+${DISPLAY_LAYOUT}
 var MOVED = 5, DOWN = [1, 3, 25], UP = [2, 4, 26], LEFT_DRAGGED = 6, CLICK_STATE = 1, HID_TAP = 0, LINE_UNITS = 1;
 function post(type, x, y, button, flags, clickState) {
   var e = $.CGEventCreateMouseEvent(null, type, { x: x, y: y }, button);
@@ -107,6 +126,7 @@ function post(type, x, y, button, flags, clickState) {
 }
 function run(argv) {
   var a = JSON.parse(argv[0]);
+  if (a.layout && displayLayoutKey(desktopDisplays()) !== displayLayoutKey(a.layout)) throw new Error('The display layout changed before input; take a fresh screenshot');
   for (var i = 0; i < a.expect.length; i++) {
     var e = a.expect[i], o = windowOwnerAt(e.x, e.y);
     if (o === null || (e.pid !== undefined && o.pid !== e.pid) || o.bundleId !== e.bundleId || JSON.stringify(o.within) !== JSON.stringify(e.within)) {
