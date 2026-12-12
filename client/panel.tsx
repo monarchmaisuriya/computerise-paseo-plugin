@@ -5,6 +5,7 @@ import { answerApprovalRpc, type ApprovalScope, panelHealthRpc, panelScreenshotR
 import { modeSchema } from "../shared/contracts";
 import { MODE_DESCRIPTIONS, MODE_LABELS } from "../shared/modes";
 import { errorText } from "./errors";
+import { fontSize } from "./font-size";
 import { readiness } from "./panel-state";
 import { listComputerAgents } from "./agents";
 import { WorkflowsPanel } from "./workflows-panel";
@@ -46,8 +47,8 @@ export function ComputerPanel(props: PluginWorkspacePanelProps) {
   const styles = {
     screen: { flex: 1, backgroundColor: theme.colors.surface0 } as const,
     content: { padding: layout.compact ? 14 : 22, gap: 14 } as const,
-    title: { color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" as const },
-    heading: { color: theme.colors.foreground, fontSize: 16, fontWeight: "600" as const },
+    title: { color: theme.colors.foreground, fontSize: fontSize(theme, "2xl", layout.compact ? 20 : 24), fontWeight: "700" as const },
+    heading: { color: theme.colors.foreground, fontSize: fontSize(theme, "lg", 16), fontWeight: "600" as const },
     text: { color: theme.colors.foreground } as const,
     muted: { color: theme.colors.foregroundMuted } as const,
     card: { borderWidth: 1, borderColor: theme.colors.border, borderRadius: 10, padding: 12, gap: 8, backgroundColor: theme.colors.surface1 } as const,

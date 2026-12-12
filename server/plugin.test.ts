@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { PluginNotificationSendInput, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginNotificationSendInput, PluginNotificationSendResult, PluginServerContext } from "@getpaseo/plugin/server";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +21,7 @@ function fakeServer(values: Settings) {
   const hooks = new Map<string, Handler>();
   const rpc = new Map<string, Handler>();
   const notifications: PluginNotificationSendInput[] = [];
+  const notify: { result: PluginNotificationSendResult | null } = { result: null };
   const settings: { state: { status: "ready"; revision: string; values: Settings } | { status: "invalid"; revision: string; error: string } } = { state: { status: "ready", revision: "1", values } };
   const server = {
     registerSettings: () => ({ read: async () => settings.state, subscribe: () => () => undefined }),
@@ -31,7 +32,7 @@ function fakeServer(values: Settings) {
     notifications: {
       send: async (input: PluginNotificationSendInput) => {
         notifications.push(input);
-        return { status: "sent", notificationId: `n-${notifications.length}` };
+        return notify.result ?? { status: "sent", notificationId: `n-${notifications.length}` };
       },
     },
   } as unknown as PluginServerContext;
@@ -61,6 +62,7 @@ function fakeServer(values: Settings) {
     list,
     appended,
     notifications,
+    notify,
     respondToPermission,
     create: (config: Record<string, unknown>, env?: Record<string, string>) =>
       (hooks.get("agent.create.before") as (input: unknown, context: unknown) => Promise<{ config: Record<string, any>; env?: Record<string, string> }>)({ request: { config, ...(env ? { env } : {}) } }, { paseo }),
@@ -263,6 +265,33 @@ describe("computerise server entry", () => {
     expect(refreshed.appendSystemPrompt).toEqual(result.appendSystemPrompt);
   });
 
+  it.each([
+    ["takes no MCP servers", { mcpServers: false }],
+    ["ignores appended instructions", { appendSystemPrompt: false }],
+    ["blocks open_app by tool policy", { disabledTools: ["open_app"] }],
+    ["blocks every computer tool by tool policy", { disabledTools: TOOLS.map((tool) => `mcp__${SERVER_NAME}__${tool}`) }],
+  ])("does not append computer approval guidance when the provider %s", async (_case, overrides) => {
+    const fake = start();
+    await createAgent(fake, "agent-x");
+    const capabilities = { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: true, ...overrides };
+    expect(await fake.sessionOpen("agent-x", "resume", {}, {}, { capabilities })).toBeUndefined();
+    const allowed = await fake.sessionOpen("agent-x", "resume", {}, {}, { capabilities: { tools: false, disabledTools: ["click"], appendSystemPrompt: true, mcpServers: true } }) as { appendSystemPrompt: string[] };
+    expect(allowed.appendSystemPrompt[0]).toContain("use open_app in Ask mode");
+  });
+
+  it("reports the computer tools each provider's tool policy blocks, as of its latest open", async () => {
+    const fake = start();
+    const open = (provider: string, disabledTools: string[]) => fake.sessionOpen(`agent-${provider}`, "resume", {}, {}, { provider, capabilities: { tools: true, disabledTools, appendSystemPrompt: true, mcpServers: true } });
+    expect(await fake.call("computer.tool-policy", {})).toEqual({ blocked: [] });
+    await open("codex", ["type", "create_agent", `${SERVER_NAME}.click`]);
+    await open("claude", [`mcp__${SERVER_NAME}__key`, "key"]);
+    await open("opencode", ["create_agent"]);
+    expect(await fake.call("computer.tool-policy", {})).toEqual({ blocked: [{ provider: "claude", tools: ["key"] }, { provider: "codex", tools: ["click", "type"] }] });
+    await open("codex", []);
+    await fake.sessionOpen("agent-claude", "resume", {}, {}, { provider: "claude" });
+    expect(await fake.call("computer.tool-policy", {})).toEqual({ blocked: [{ provider: "claude", tools: ["key"] }] });
+  });
+
   it("does not append computer approval guidance for unequipped or history sessions", async () => {
     const fake = start();
     expect(await fake.sessionOpen("unequipped", "resume", {})).toBeUndefined();
@@ -410,6 +439,25 @@ describe("computerise server entry", () => {
     for (let i = 0; i < 200 && fake.appended.length < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
     expect(fake.appended.map(({ row }) => row.data.status)).toEqual(["pending", "denied"]);
     expect(fake.notifications).toEqual([{ title: "Computer action waiting", body: 'title of agent-x: type "hello"', key: row.data.requestId, open: { type: "agent", agentId: "agent-x" } }]);
+  });
+
+  it("keeps a waiting approval quiet when Paseo suppresses its notification because the user is looking", async () => {
+    const fake = start();
+    fake.notify.result = { status: "suppressed", reason: "focused" };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const client = await connect(await createAgent(fake, "agent-x"));
+      await callTool(client, "screenshot");
+      const pending = callTool(client, "type", { text: "hello" });
+      for (let i = 0; i < 200 && fake.notifications.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+      const [{ row }] = fake.appended;
+      expect(fake.notifications.map(({ key, open }) => ({ key, open }))).toEqual([{ key: row.data.requestId, open: { type: "agent", agentId: "agent-x" } }]);
+      expect(errors.mock.calls.filter(([message]) => String(message).includes("notif"))).toEqual([]);
+      await fake.call("computer.approval.answer", { requestId: row.data.requestId, agentId: "agent-x", allow: true });
+      expect((await pending).isError).toBe(false);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("reports and changes modes and the global stop through RPCs", async () => {

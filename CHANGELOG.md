@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.0] - 2026-12-12
+
+- Reopened chats no longer get Computerise's foreground-approval guidance when their provider cannot use it: the provider takes no MCP servers, ignores added instructions, or its Paseo tool policy blocks `open_app`.
+- The Computerise settings screen shows "Blocked by tool policy for <provider>: <tools>" when a provider's Paseo tool policy blocks computer tools.
+- Approval cards, the Computer panel, window workflows and the workspace permission review follow your Paseo font size.
+- The README explains how to mark Computerise as a required plugin on a shared daemon.
+
 ## [0.18.0] - 2026-12-12
 
 - Keeps preapproved provider tools that have no MCP server (Paseo 0.21 tool policies) when giving an agent the computer tools.

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Image, Pressable, Text, TextInput, View } from "react-native";
 import { inspectWindowRpc, listWindowsRpc, recipeSchema, workflowManageRpc } from "../shared/workflows";
 import { errorText } from "./errors";
+import { fontSize } from "./font-size";
 
 export function WorkflowsPanel({ theme, onPrivacyChange }: PluginWorkspacePanelProps & { onPrivacyChange?(): void }) {
   const manage = useRpc(workflowManageRpc);
@@ -26,7 +27,7 @@ export function WorkflowsPanel({ theme, onPrivacyChange }: PluginWorkspacePanelP
     catch (error) { setDraftError(errorText(error)); }
   };
   return <View style={{ gap: 12 }}>
-    <Text style={[text, { fontSize: 18, fontWeight: "600" }]}>Window workflows</Text>
+    <Text style={[text, { fontSize: fontSize(theme, "xl", 18), fontWeight: "600" }]}>Window workflows</Text>
     <Text style={muted}>Inspect a window before granting access. Previews are historical and are not retained by this panel after selection changes.</Text>
     {windows.isPending && <Text style={muted}>Loading readable windows</Text>}
     {windows.error && <Text style={{ color: theme.colors.statusDanger }}>{errorText(windows.error)}</Text>}
