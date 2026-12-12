@@ -53,6 +53,14 @@ describe("computer approval timeline card", () => {
     expect(style(actions(tree)[0], { pressed: false, hovered: true })?.backgroundColor).toBe("#222");
   });
 
+  it("sizes its text from the user's Paseo font size, and keeps today's sizes without one", () => {
+    const sizes = (tree: unknown) => nodes(tree).filter((node) => node.type === "Text").map((node) => [style(node)?.fontSize, style(node)?.lineHeight]);
+    expect(sizes(render())).toEqual([[14, 22], [14, 20], [13, 20], [14, 20], [14, 20]]);
+    const larger = props();
+    (larger.theme as { fontSize?: object }).fontSize = { sm: 15, base: 17, lg: 19, xl: 21, "2xl": 23, "3xl": 25, "4xl": 29, content: 18, code: 14 };
+    expect(sizes(render(larger))).toEqual([[17, 27], [17, 24], [16, 24], [17, 24], [17, 24]]);
+  });
+
   it("submits the exact Allow once decision only once on rapid presses", async () => {
     let finish!: () => void;
     boundary.answer = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));

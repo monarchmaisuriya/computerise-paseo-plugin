@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { z } from "zod";
-import { answerApprovalRpc, APPROVAL_ROW_KIND, APPROVAL_TIMEOUT_SECONDS, type ApprovalRow, computerSettings, type healthSchema, panelHealthRpc, panelScreenshotRpc, panelStatusRpc, permissionActionRpc, type Settings, setModeRpc, setReviewedModesRpc, setStopRpc, statusRpc } from "../shared/contracts";
+import { answerApprovalRpc, APPROVAL_ROW_KIND, APPROVAL_TIMEOUT_SECONDS, type ApprovalRow, computerSettings, type healthSchema, panelHealthRpc, panelScreenshotRpc, panelStatusRpc, permissionActionRpc, type Settings, setModeRpc, setReviewedModesRpc, setStopRpc, statusRpc, toolPolicyRpc } from "../shared/contracts";
 import { Approvals, ApprovalScopes } from "./approvals";
 import { AuditLog } from "./audit";
 import { ElementTables } from "./elements";
@@ -115,6 +115,26 @@ export function isPluginWorkerCwd(root: string, cwd: string): boolean {
 const ownTools = new Set<string>(TOOL_NAMES);
 const claudeToolName = new RegExp(`^mcp__${SERVER_NAME}__(.+)$`);
 
+const dottedToolName = new RegExp(`^${SERVER_NAME}\\.(.+)$`);
+
+// This plugin's tools a provider's Paseo tool policy lists, by bare name, Claude's mcp__<server>__<tool>,
+// or the <server>.<tool> name Paseo gives MCP permission requests.
+export function policyBlockedTools(disabledTools: readonly string[]): string[] {
+  const names = disabledTools.map((name) => claudeToolName.exec(name)?.[1] ?? dottedToolName.exec(name)?.[1] ?? name).filter((name) => ownTools.has(name));
+  return [...new Set(names)].sort();
+}
+
+type OpenCapabilities = { mcpServers: boolean; appendSystemPrompt: boolean; disabledTools: readonly string[] };
+
+// Hosts before Paseo 0.21 send no capabilities, and then the guidance is added as before. The guidance
+// tells the agent to call open_app, so it is left out when the provider takes no MCP servers (the
+// computer tools arrive as one) or ignores the text, or when its tool policy blocks open_app, which it
+// also does when it blocks every computer tool.
+export function canTakeApprovalGuidance(capabilities: OpenCapabilities | undefined): boolean {
+  if (!capabilities) return true;
+  return capabilities.mcpServers !== false && capabilities.appendSystemPrompt !== false && !policyBlockedTools(capabilities.disabledTools).includes("open_app");
+}
+
 type PermissionRequestTool = { name: string; mcp?: { server: string; tool: string }; metadata?: Record<string, unknown> };
 
 // The MCP tool a permission request is for. Paseo 0.20.3 names it in `mcp`. Older Paseo leaves it
@@ -152,6 +172,8 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   // MCP calls arrive outside any hook, so the plugin keeps the latest Paseo handle a hook or RPC
   // gave it. Every agent passes through a hook (create, or session_open on resume) before it can call.
   let paseo: PaseoApi | null = null;
+  // Provider -> this plugin's tools its Paseo tool policy blocks, as of that provider's latest open.
+  const policyBlocked = new Map<string, string[]>();
   const remember = (api: PaseoApi) => {
     paseo = api;
   };
@@ -296,11 +318,17 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   // The mode is saved before the seat is bound, so the agent's first call already sees it.
   server.addHook("agent.open.before", async ({ request }, { paseo: api }) => {
     remember(api);
+    const capabilities = request.capabilities as OpenCapabilities | undefined;
+    if (capabilities) {
+      const blocked = policyBlockedTools(capabilities.disabledTools);
+      if (blocked.length > 0) policyBlocked.set(request.provider, blocked);
+      else policyBlocked.delete(request.provider);
+    }
     const seat = request.env[SEAT_ENV];
     if (!runtime) return;
     const { seats, control } = await runtime;
     if (request.reason !== "create") {
-      if (request.purpose === "history" || !seats.agents().includes(request.agentId)) return;
+      if (request.purpose === "history" || !seats.agents().includes(request.agentId) || !canTakeApprovalGuidance(capabilities)) return;
       return { ...request, appendSystemPrompt: [...(request.appendSystemPrompt ?? []).filter((text) => text !== FOREGROUND_APPROVAL_GUIDANCE), FOREGROUND_APPROVAL_GUIDANCE] };
     }
     if (!seat) return;
@@ -436,6 +464,12 @@ export function contributeComputer(server: PluginServerContext, options: Compute
       return { accessibility: null, screenRecording: engine.screenRecording(), engineError: error instanceof Error ? error.message : String(error) };
     }
   }
+
+  // Answers without the runtime, so the settings screen shows the note on any platform.
+  server.handle(toolPolicyRpc, async (_input, { paseo: api }) => {
+    remember(api);
+    return { blocked: [...policyBlocked].sort(([a], [b]) => a.localeCompare(b)).map(([provider, tools]) => ({ provider, tools })) };
+  });
 
   server.handle(panelStatusRpc, async (_input, { paseo: api }) => {
     remember(api);

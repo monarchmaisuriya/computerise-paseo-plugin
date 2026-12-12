@@ -6,6 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import { answerApprovalRpc, type ApprovalScope, type approvalRowSchema } from "../shared/contracts";
 import { errorText } from "./errors";
+import { fontSize } from "./font-size";
 
 type Data = z.infer<typeof approvalRowSchema>;
 
@@ -43,15 +44,15 @@ export function ApprovalRow({ agentId, item, theme, layout }: PluginTimelineItem
     >
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, minWidth: 0 }}>
         <Icon name={allow ? "Check" : "X"} size={14} color={primary ? theme.colors.foreground : theme.colors.foregroundMuted} />
-        <Text style={{ color: primary ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: 14, lineHeight: 20, fontWeight: "400", flexShrink: 1, textAlign: "center" }}>{busy && current.selected === label ? sent ? "Sent" : "Sending..." : label}</Text>
+        <Text style={{ color: primary ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: fontSize(theme, "base", 14), lineHeight: fontSize(theme, "base", 20), fontWeight: "400", flexShrink: 1, textAlign: "center" }}>{busy && current.selected === label ? sent ? "Sent" : "Sending..." : label}</Text>
       </View>
     </Pressable>
   );
   return (
     <View style={{ borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, padding: 12, gap: 8, minWidth: 0, backgroundColor: theme.colors.surface1 }}>
-      <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.foreground, fontSize: 14, lineHeight: 22, fontWeight: "400" }}>{sent && pending ? "Decision sent" : busy ? "Sending your decision..." : pending ? "Computer action needs approval" : `Computer action: ${item.data.status}`}</Text>
-      <Text selectable style={{ color: theme.colors.foreground, fontSize: 14, lineHeight: 20, flexShrink: 1 }}>{item.data.action}</Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, lineHeight: 20, flexShrink: 1 }}>Target: {item.data.app}</Text>
+      <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.foreground, fontSize: fontSize(theme, "base", 14), lineHeight: fontSize(theme, "base", 22), fontWeight: "400" }}>{sent && pending ? "Decision sent" : busy ? "Sending your decision..." : pending ? "Computer action needs approval" : `Computer action: ${item.data.status}`}</Text>
+      <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize(theme, "base", 14), lineHeight: fontSize(theme, "base", 20), flexShrink: 1 }}>{item.data.action}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize(theme, "base", 13), lineHeight: fontSize(theme, "base", 20), flexShrink: 1 }}>Target: {item.data.app}</Text>
       {pending && (
         <View style={{ flexDirection: layout.compact ? "column" : "row", flexWrap: "wrap", alignItems: layout.compact ? "stretch" : "center", gap: 8, minWidth: 0 }}>
           {button("Allow", true, true)}
@@ -59,7 +60,7 @@ export function ApprovalRow({ agentId, item, theme, layout }: PluginTimelineItem
           {button("Deny", false, false)}
         </View>
       )}
-      {pending && ownsMutation && decision.error && <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger, fontSize: 13, lineHeight: 20 }}>{errorText(decision.error)}</Text>}
+      {pending && ownsMutation && decision.error && <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger, fontSize: fontSize(theme, "base", 13), lineHeight: fontSize(theme, "base", 20) }}>{errorText(decision.error)}</Text>}
     </View>
   );
 }

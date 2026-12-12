@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.18.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.19.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -39,6 +39,10 @@ Plugins' helper workers, which run in Paseo's `plugin-data/<plugin>/workers` fol
 - **Screen & System Audio Recording** permission for Paseo
 
 After granting Screen Recording, reopen Paseo. New agents receive the computer tools when they are created.
+
+On a shared daemon, you can mark Computerise as required so the daemon refuses to start, or stops, without it: run `paseo plugin require computerise`, toggle **Required** in its menu under **Settings → Plugins**, or add `"required": true` to its entry under `plugins` in the daemon's `config.json`. This needs `pluginsEnabled: true`. To recover when it blocks startup, run `paseo plugin unrequire computerise --offline`.
+
+If a provider's Paseo tool policy (`paseoTools.disabledTools`) blocks any computer tools, the Computerise settings screen lists them per provider, and agents of a provider that blocks `open_app` or takes no MCP servers get no foreground-approval guidance when their chats reopen.
 
 ## Use
 

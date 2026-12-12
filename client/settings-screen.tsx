@@ -1,13 +1,17 @@
-import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
+import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsInput, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Text } from "react-native";
-import { computerSettings, type Settings } from "../shared/contracts";
+import { computerSettings, type Settings, toolPolicyRpc } from "../shared/contracts";
 import { MODE_DESCRIPTIONS, MODE_LABELS } from "../shared/modes";
 import { parseBundleIds, parseTimeout } from "./settings-draft";
+import { toolPolicyLines } from "./tool-policy";
 
 export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
   const settings = useSettings(computerSettings);
+  const toolPolicy = useRpc(toolPolicyRpc);
+  const policy = useQuery({ queryKey: ["computerise-tool-policy"], queryFn: () => toolPolicy({}) });
   const [timeout, setTimeoutDraft] = useState<string>();
   const [port, setPort] = useState<string>();
   const [noInput, setNoInput] = useState<string>();
@@ -46,6 +50,7 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
         <SettingsCard>
           <Text style={{ color: theme.colors.foreground, padding: 12 }}>Set permissions per agent in the Computer panel, or for the workspace from its Computer header button.</Text>
           <Text style={{ color: theme.colors.statusWarning, padding: 12 }}>{MODE_LABELS.bypass}: {MODE_DESCRIPTIONS.bypass}</Text>
+          {toolPolicyLines(policy.data?.blocked ?? []).map((line) => <Text key={line} style={{ color: theme.colors.foregroundMuted, padding: 12 }}>{line}</Text>)}
           <SettingsInput label="Wait for an answer (seconds)" hint="From 5 to 1800 (30 minutes). Default 60. An unanswered action does nothing. Codex chats, and chats created before v0.7.0, stop waiting after 55." initialValue={String(settings.values.approvalTimeoutSeconds)} disabled={settings.saving} onChangeText={setTimeoutDraft} />
         </SettingsCard>
       </SettingsSection>

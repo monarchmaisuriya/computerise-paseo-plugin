@@ -143,6 +143,13 @@ export const panelStatusRpc = defineRpc({
   }),
 });
 
+// This plugin's tools each provider's Paseo tool policy blocks, from that provider's latest agent open.
+export const toolPolicyRpc = defineRpc({
+  name: "computer.tool-policy",
+  input: z.object({}),
+  output: z.object({ blocked: z.array(z.object({ provider: z.string(), tools: z.array(z.string()) })) }),
+});
+
 // Separate from panel status, so Stop, modes, and approvals never wait behind a long engine call.
 export const panelHealthRpc = defineRpc({
   name: "computer.panel.health",
