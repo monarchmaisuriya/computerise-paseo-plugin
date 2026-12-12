@@ -188,6 +188,13 @@ describe("computerise server entry", () => {
     expect(config.systemPrompt).toContain("Do not ask a separate plain-chat permission question first");
   });
 
+  it("keeps preapproved provider tools that have no MCP server", async () => {
+    const fake = start();
+    const native = { kind: "tool", name: "Bash" };
+    const { config } = await fake.create({ provider: "claude", cwd: "/tmp", toolPolicy: { preapproved: [native, otherApproval] } });
+    expect(config.toolPolicy.preapproved.slice(0, 2)).toEqual([native, otherApproval]);
+  });
+
   it("gives a child agent its own seat and token instead of its parent's, without repeating the note or approvals", async () => {
     const fake = start();
     const parent = await fake.create({ provider: "claude", cwd: "/tmp", mcpServers: other });

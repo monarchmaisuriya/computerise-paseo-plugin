@@ -250,7 +250,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     remember(api);
     const { config } = request;
     const mcpServers = Object.fromEntries(Object.entries(config.mcpServers ?? {}).filter(([name]) => name !== SERVER_NAME));
-    const preapproved = (config.toolPolicy?.preapproved ?? []).filter((ref) => ref.server !== SERVER_NAME);
+    const preapproved = (config.toolPolicy?.preapproved ?? []).filter((ref) => ref.kind !== "mcp" || ref.server !== SERVER_NAME);
     const env = Object.fromEntries(Object.entries(request.env ?? {}).filter(([name]) => name !== SEAT_ENV));
     const stripped = { ...config, systemPrompt: withoutSection(config.systemPrompt), mcpServers, toolPolicy: { ...config.toolPolicy, preapproved } };
     if (!runtime) return { ...request, env, config: stripped };

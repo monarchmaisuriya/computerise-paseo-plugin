@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.18.0] - 2026-12-12
+
+- Keeps preapproved provider tools that have no MCP server (Paseo 0.21 tool policies) when giving an agent the computer tools.
+- Requires Paseo 0.21.1 or later on the daemon and app, and builds against `@getpaseo/plugin` 0.21.1. Paseo 0.20 daemons and apps no longer load this version; update Paseo first.
+
 ## [0.17.1] - 2026-12-10
 
 - Match computer approval cards to Paseo's neutral outlined permission actions, normal interface typography, Check/X icons, hover feedback and compact stacked touch controls.
