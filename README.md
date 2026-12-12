@@ -1,12 +1,12 @@
 <img src="computerise.png" width="160" alt="Computerise logo">
 
-Requires Paseo 0.20.2 or later.
+Requires Paseo 0.21.1 or later.
 
 # Computerise
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.17.1**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.18.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -34,7 +34,7 @@ Plugins' helper workers, which run in Paseo's `plugin-data/<plugin>/workers` fol
 ## Requirements
 
 - macOS
-- Paseo 0.20.2 or later on the daemon and app
+- Paseo 0.21.1 or later on the daemon and app
 - **Accessibility** permission for Paseo
 - **Screen & System Audio Recording** permission for Paseo
 
