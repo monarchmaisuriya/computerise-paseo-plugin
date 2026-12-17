@@ -7,6 +7,8 @@ import { z } from "zod";
 import type { ScreenRecording } from "../shared/contracts";
 import { backgroundResultSchema, backgroundStateSchema, backgroundWindowSchema, offscreenAppSchema, windowOperationSchema, windowOperationResultSchema, type WindowOperation, type BackgroundAction, type BackgroundState, type BackgroundWindow, type OffscreenApp } from "./background";
 import type { ScriptName } from "./engine-scripts";
+import { NO_INPUT_MARKER } from "./background-scripts";
+import { SYSTEM_PROMPT_OWNERS } from "../shared/blocks";
 import { modifierFlags, parseCurrentKeyCombo, parseKeyCombo } from "./keys";
 import { perCallScripts, type ScriptRunner } from "./script-host";
 import { desktopDisplaySchema, displayAt, layoutKey, requireCoveredSegment, selectDisplay, type DesktopDisplay } from "./displays";
@@ -145,6 +147,11 @@ function failureText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// A refusal raised inside a macOS script before it posted any input.
+export class NoInputError extends Error {}
+
+const promptOwners = [...SYSTEM_PROMPT_OWNERS];
+
 export class MacEngine {
   private readonly run: RunFile;
   private readonly scripts: ScriptRunner;
@@ -162,7 +169,10 @@ export class MacEngine {
     try {
       stdout = await this.scripts.run(name, input, timeoutMs);
     } catch (error) {
-      throw new Error(`The ${name} script failed: ${failureText(error)}`, { cause: error });
+      const text = failureText(error);
+      const marked = text.indexOf(NO_INPUT_MARKER);
+      if (marked !== -1) throw new NoInputError(text.slice(marked + NO_INPUT_MARKER.length), { cause: error });
+      throw new Error(`The ${name} script failed: ${text}`, { cause: error });
     }
     let parsed: unknown;
     try {
@@ -218,20 +228,20 @@ export class MacEngine {
   }
 
   manageWindow(window: BackgroundWindow, operation: WindowOperation) {
-    return this.script("background", { kind: "manage", pid: window.pid, windowId: window.id, identity: window, window, operation: windowOperationSchema.parse(operation) }, windowOperationResultSchema);
+    return this.script("background", { kind: "manage", pid: window.pid, windowId: window.id, identity: window, window, operation: windowOperationSchema.parse(operation), promptOwners }, windowOperationResultSchema);
   }
 
   async offscreenApps(): Promise<OffscreenApp[]> {
     return (await this.script("offscreenApps", {}, z.object({ apps: z.array(offscreenAppSchema) }))).apps;
   }
 
-  backgroundRead(window: BackgroundWindow, options: { offset?: number; limit?: number; includeMenus?: boolean } = {}): Promise<BackgroundState> {
+  backgroundRead(window: BackgroundWindow, options: { offset?: number; limit?: number; includeMenus?: boolean; wake?: boolean } = {}): Promise<BackgroundState> {
     return this.script("background", { kind: "read", pid: window.pid, windowId: window.id, identity: window, ...options }, backgroundStateSchema);
   }
 
   backgroundAct(state: BackgroundState, element: number, action: BackgroundAction, text?: string, range?: number[]) {
     requireIntIn("element", element, 1, state.elements.length);
-    return this.script("background", { kind: "act", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, action, text, range, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus }, backgroundResultSchema);
+    return this.script("background", { kind: "act", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, action, text, range, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus, promptOwners }, backgroundResultSchema);
   }
   backgroundText(state: BackgroundState, element: number, range: number[]): Promise<{ text: string; fingerprint: string | null }> {
     requireIntIn("element", element, 1, state.elements.length);
@@ -301,7 +311,7 @@ export class MacEngine {
     const observed = owners.find((owner) => owner.layout)?.layout;
     if (observed && layoutKey(observed) !== layoutKey(layout ?? [])) throw new Error("Display layout changed since observation; take a fresh screenshot");
     const expect = owners.map(({ x, y, bundleId, within, pid }) => ({ x, y, bundleId, within, ...(pid === undefined ? {} : { pid }) }));
-    requireCursorAt(await this.script("pointer", { ...input, expect, ...(observed || layout ? { layout: observed ?? layout } : {}) }, pointSchema), end);
+    requireCursorAt(await this.script("pointer", { ...input, promptOwners, expect, ...(observed || layout ? { layout: observed ?? layout } : {}) }, pointSchema), end);
   }
 
   async move(point: Point, owner: WindowIdentity): Promise<void> {
@@ -344,7 +354,7 @@ export class MacEngine {
     if (receiverPid !== undefined) requireIntIn("receiver process id", receiverPid, 1, 2_147_483_647);
     await this.controllableDisplay();
     const units = Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
-    await this.script("keyboard", { kind: "text", units, receiver, receiverPid }, postedSchema, SCRIPT_TIMEOUT_MS + units.length * MS_PER_TYPED_UNIT);
+    await this.script("keyboard", { kind: "text", units, receiver, receiverPid, promptOwners }, postedSchema, SCRIPT_TIMEOUT_MS + units.length * MS_PER_TYPED_UNIT);
   }
 
   async resolveKey(combo: string) {
@@ -359,7 +369,7 @@ export class MacEngine {
     await this.controllableDisplay();
     const resolved = layout === "current" ? await this.resolveKey(combo) : parseKeyCombo(combo);
     const { code, flags } = resolved;
-    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid, ...("sourceId" in resolved ? { sourceId: resolved.sourceId } : {}) }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
+    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid, promptOwners, ...("sourceId" in resolved ? { sourceId: resolved.sourceId } : {}) }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
   }
 
   // Brings a running app forward. Callers re-read the screen afterwards: activation is not reliable.

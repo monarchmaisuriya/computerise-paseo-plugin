@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { MacEngine } from "./engine";
+import { MacEngine, NoInputError } from "./engine";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import Ajv2020 from "ajv/dist/2020";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +36,7 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   manage_window: { pid: 42, window_id: 7, action: "restore" },
   read_window: { pid: 42, window_id: 7 },
   act_window: { pid: 42, window_id: 7, element: 1, action: "press" },
+  act_control: { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected: { selector: { role: "AXTextArea" }, state: "exists" } },
   screenshot: {},
   zoom: { region: [0, 0, 100, 100] },
   ui_snapshot: {},
@@ -137,10 +138,13 @@ describe("the computer MCP endpoint", () => {
     return client;
   }
 
+  // The outcome line every input tool appends is split off, so text assertions read the message alone.
   async function call(client: Client, name: string, args: Record<string, unknown> = TOOL_ARGS[name]) {
     const result = await client.callTool({ name, arguments: args });
-    const content = result.content as { type: string; text?: string; data?: string; mimeType?: string }[];
-    return { text: content.flatMap((part) => (part.text ? [part.text] : [])).join("\n"), content, isError: result.isError === true };
+    const all = result.content as { type: string; text?: string; data?: string; mimeType?: string }[];
+    const outcomeLine = all.find((part) => part.text?.startsWith("outcome: "));
+    const content = all.filter((part) => part !== outcomeLine);
+    return { text: content.flatMap((part) => (part.text ? [part.text] : [])).join("\n"), content, isError: result.isError === true, outcome: result.structuredContent, outcomeLine: outcomeLine?.text };
   }
 
   // The count-th pending row; later status updates of a row are pushed to rows too.
@@ -177,6 +181,70 @@ describe("the computer MCP endpoint", () => {
     approvals.answer(row.requestId, "agent-x", false);
     expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("denied") });
     expect(mac.calls.filter((entry) => entry.method === "openApp")).toEqual([]);
+  });
+
+  describe("the outcome every input tool reports", () => {
+    it("reports not_sent when the user denies the approval", async () => {
+      const client = await agent("agent-x", "ask");
+      const pending = call(client, "open_app", { name: "Notes" });
+      const { row } = await nextRow(1);
+      approvals.answer(row.requestId, "agent-x", false);
+      const result = await pending;
+      expect(result.outcome).toEqual({ input: "not_sent", verified: null });
+      expect(result.outcomeLine).toBe('outcome: {"input":"not_sent","verified":null}');
+    });
+
+    it("reports sent with nothing verified after an accepted click", async () => {
+      const client = await agent("agent-x", "auto");
+      await call(client, "screenshot");
+      expect((await call(client, "click", { x: 400, y: 220 })).outcome).toEqual({ input: "sent", verified: null });
+    });
+
+    it("reports not_sent when a script refuses before posting", async () => {
+      const client = await agent("agent-x", "auto");
+      await call(client, "screenshot");
+      mac.engine.type = async () => { throw new NoInputError("A macOS system prompt (com.apple.SecurityAgent) is on screen; no input was sent. Ask the user to answer it; never type into it"); };
+      const result = await call(client, "type", { text: "secret" });
+      expect(result).toMatchObject({ isError: true, text: expect.stringContaining("system prompt"), outcome: { input: "not_sent", verified: null } });
+    });
+
+    it("reports unknown when input fails part way", async () => {
+      const client = await agent("agent-x", "auto");
+      await call(client, "screenshot");
+      mac.engine.type = async () => { throw new Error("Notes is in front instead of com.apple.TextEdit; typing stopped after 3 of 6 characters"); };
+      expect((await call(client, "type", { text: "secret" })).outcome).toEqual({ input: "unknown", verified: null });
+    });
+
+    it("keeps sent when the operation is revoked after the input", async () => {
+      const client = await agent("agent-x", "auto");
+      await call(client, "screenshot");
+      const click = mac.engine.click;
+      mac.engine.click = async (...args: Parameters<typeof click>) => { await click(...args); computer.revoke("agent-x"); };
+      const result = await call(client, "click", { x: 400, y: 220 });
+      expect(result).toMatchObject({ isError: true, outcome: { input: "sent", verified: null } });
+    });
+
+    it("reports verified true or false when act_window checked an expected condition", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      const met = await call(client, "act_window", { pid: 42, window_id: 7, element: 1, action: "press", expected: { selector: { role: "AXTextArea" }, state: "value", value: "hello" } });
+      expect(met.outcome).toEqual({ input: "sent", verified: true });
+      await call(client, "read_window");
+      const missed = await call(client, "act_window", { pid: 42, window_id: 7, element: 1, action: "press", expected: { selector: { role: "AXTextArea" }, state: "value", value: "never" } });
+      expect(missed.outcome).toEqual({ input: "sent", verified: false });
+    }, 15_000);
+
+    it("reports sent for an accepted window lifecycle request", async () => {
+      const client = await agent("agent-x", "bypass");
+      expect((await call(client, "manage_window")).outcome).toEqual({ input: "sent", verified: null });
+    });
+
+    it("adds no outcome to read-only tools", async () => {
+      const client = await agent("agent-x", "auto");
+      const result = await call(client, "screenshot");
+      expect(result.outcome).toBeUndefined();
+      expect(result.outcomeLine).toBeUndefined();
+    });
   });
 
   it("passes an explicitly selected current keyboard layout without changing default calls", async () => {
@@ -468,6 +536,105 @@ describe("the computer MCP endpoint", () => {
       const client = await agent("agent-x", "bypass");
       expect(await call(client, "find_control")).toMatchObject({ isError: false, text: expect.stringContaining('"element":1') });
       expect(await call(client, "verify_window", { pid: 42, window_id: 7, condition: { selector: { role: "AXTextArea" }, state: "value", value: "hello" }, timeout_ms: 100 })).toMatchObject({ isError: false, text: expect.stringContaining('"outcome":"verified"') });
+    });
+
+    it("verifies only after stable_samples matching reads in a row", async () => {
+      const client = await agent("agent-x", "bypass");
+      const values = ["hello", "other", "hello", "hello", "hello"];
+      const read = mac.engine.backgroundRead;
+      let reads = 0;
+      mac.engine.backgroundRead = async (...args) => { const state = await read(...args); state.elements[0].value = values[Math.min(reads++, values.length - 1)]; return state; };
+      const condition = { selector: { role: "AXTextArea" }, state: "value", value: "hello" };
+      const stable = JSON.parse((await call(client, "verify_window", { pid: 42, window_id: 7, condition, timeout_ms: 5000, stable_samples: 3 })).text);
+      expect(stable).toMatchObject({ outcome: "verified", samples: 3 });
+      expect(reads).toBe(5);
+      reads = 0;
+      expect(JSON.parse((await call(client, "verify_window", { pid: 42, window_id: 7, condition, timeout_ms: 5000 })).text)).toMatchObject({ outcome: "verified", samples: 1 });
+      expect(reads).toBe(1);
+    }, 15_000);
+
+    it("passes wake_web_content to the read only when asked", async () => {
+      const client = await agent("agent-x", "bypass");
+      const options: unknown[] = [];
+      const read = mac.engine.backgroundRead;
+      mac.engine.backgroundRead = async (window, opts) => { options.push(opts); const state = await read(window, opts); return { ...state, woke: opts?.wake === true }; };
+      expect((await call(client, "read_window")).text).not.toContain("Web content accessibility");
+      expect((await call(client, "read_window", { pid: 42, window_id: 7, wake_web_content: true })).text).toContain("Web content accessibility was turned on for TextEdit");
+      expect(options.map((opts) => (opts as { wake?: boolean }).wake)).toEqual([undefined, true]);
+    });
+
+    describe("act_control", () => {
+      const expected = { selector: { role: "AXTextArea" }, state: "value", value: "pressed" };
+      function pressSets(value: string) {
+        const act = mac.engine.backgroundAct;
+        mac.engine.backgroundAct = async (...args) => { const result = await act(...args); if (args[2] === "press") mac.screen.elements[0].value = value; return result; };
+      }
+
+      it("finds, acts once and verifies in one call", async () => {
+        const client = await agent("agent-x", "bypass");
+        pressSets("pressed");
+        const result = await call(client, "act_control", { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected });
+        expect(result).toMatchObject({ isError: false, outcome: { input: "sent", verified: true } });
+        expect(JSON.parse(result.text)).toMatchObject({ outcome: "verified", element: 1, scrolls: 0 });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toHaveLength(1);
+      });
+
+      it("reports sent and not verified without repeating the action when the condition never holds", async () => {
+        const client = await agent("agent-x", "bypass");
+        const result = await call(client, "act_control", { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected, timeout_ms: 300 });
+        expect(result).toMatchObject({ isError: false, outcome: { input: "sent", verified: false } });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toHaveLength(1);
+      });
+
+      it("sends nothing when the selector matches several controls", async () => {
+        const client = await agent("agent-x", "bypass");
+        mac.screen.elements.push({ ...mac.screen.elements[0] });
+        const result = await call(client, "act_control", { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected });
+        expect(result).toMatchObject({ isError: true, text: expect.stringContaining("matched 2 controls"), outcome: { input: "not_sent", verified: null } });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+      });
+
+      it("scrolls the one matching scroll bar until the control appears, then stops scrolling", async () => {
+        const client = await agent("agent-x", "bypass");
+        const target = mac.screen.elements[0];
+        mac.screen.elements.splice(0, 1, { role: "AXScrollBar", label: null, value: null, frame: [300, 20, 10, 400] });
+        const read = mac.engine.backgroundRead;
+        mac.engine.backgroundRead = async (...args) => { const state = await read(...args); state.elements[0].orientation = "AXVerticalOrientation"; return state; };
+        let scrolls = 0;
+        const act = mac.engine.backgroundAct;
+        mac.engine.backgroundAct = async (...args) => { const result = await act(...args); if (args[2] === "scroll_down" && ++scrolls === 2) mac.screen.elements.push(target); if (args[2] === "press") mac.screen.elements[mac.screen.elements.length - 1].value = "pressed"; return result; };
+        const result = await call(client, "act_control", { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected, reveal: { direction: "down", max_scroll_steps: 3 } });
+        expect(result).toMatchObject({ isError: false, outcome: { input: "sent", verified: true } });
+        expect(JSON.parse(result.text)).toMatchObject({ scrolls: 2 });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundAct").map((entry) => entry.args[2])).toEqual(["scroll_down", "scroll_down", "press"]);
+      });
+
+      it("refuses to reveal when no single scroll bar runs in that direction", async () => {
+        const client = await agent("agent-x", "bypass");
+        mac.screen.elements.splice(0, 1, { role: "AXScrollBar", label: null, value: null, frame: [300, 20, 10, 400] });
+        const result = await call(client, "act_control", { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected, reveal: { direction: "down", max_scroll_steps: 3 } });
+        expect(result).toMatchObject({ isError: true, text: expect.stringContaining("Cannot choose a scroll area"), outcome: { input: "not_sent" } });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+      });
+
+      it("asks for each input separately in Ask mode", async () => {
+        const client = await agent("agent-x", "ask");
+        pressSets("pressed");
+        const pending = call(client, "act_control", { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected });
+        const { row } = await nextRow(1);
+        expect(row.action).toContain("press element 1");
+        approvals.answer(row.requestId, "agent-x", true);
+        expect(await pending).toMatchObject({ isError: false, outcome: { input: "sent", verified: true } });
+      });
+
+      it("reports not_sent and sends nothing when the user denies the action", async () => {
+        const client = await agent("agent-x", "ask");
+        const pending = call(client, "act_control", { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected });
+        const { row } = await nextRow(1);
+        approvals.answer(row.requestId, "agent-x", false);
+        expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("denied"), outcome: { input: "not_sent", verified: null } });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+      });
     });
 
     it("verifies an action postcondition without repeating the mutation", async () => {

@@ -1,11 +1,41 @@
+// Errors that start with this marker were thrown before any input was posted. The engine turns them
+// into a typed error, so the tool result can say no input was sent without parsing the wording.
+export const NO_INPUT_MARKER = "[no-input] ";
+
+// A window of a process that owns password, authentication or consent prompts, on screen at any layer.
+// owners comes from the caller on every request; an empty or missing list refuses rather than passes.
+// Needs AppKit and CoreGraphics.
+export const PROMPT_GUARD = String.raw`
+function promptOnScreen(owners) {
+  if (!owners || !owners.length) throw new Error('${NO_INPUT_MARKER}The system prompt list is missing; no input was sent');
+  var onScreenOnly = 1, raw = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(onScreenOnly, 0))), seen = {};
+  for (var i = 0; i < raw.length; i++) {
+    var pid = raw[i].kCGWindowOwnerPID;
+    if (!Object.prototype.hasOwnProperty.call(seen, pid)) {
+      var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+      seen[pid] = app.isNil() ? null : (ObjC.unwrap(app.bundleIdentifier) || null);
+    }
+    if (seen[pid] !== null && owners.indexOf(seen[pid]) !== -1) return seen[pid];
+  }
+  return null;
+}
+function promptRefusal(owner, progress) {
+  return new Error((progress ? '' : '${NO_INPUT_MARKER}') + 'A macOS system prompt (' + owner + ') is on screen; ' + (progress || 'no input was sent') + '. Ask the user to answer it; never type into it');
+}`;
+
 // Fixed source shared by the real macOS adapter and the behavioral boundary tests.
 export const BACKGROUND_PROGRAM = String.raw`
+function requireNoPrompt(native, input) {
+  var owner = native.promptOnScreen(input.promptOwners);
+  if (owner) throw new Error('${NO_INPUT_MARKER}A macOS system prompt (' + owner + ') is on screen; no input was sent. Ask the user to answer it; never type into it');
+}
 function runBackground(native, input) {
   var windows = native.windows(Boolean(input.includeOffscreen || input.kind === 'manage'));
   if (input.kind === 'list') return { windows: windows };
   var window = windows.filter(function (w) { return w.pid === input.pid && w.id === input.windowId; })[0];
   if (!window) throw new Error('The selected window is gone; list_windows and read_window again');
   if (input.identity && (window.instance !== input.identity.instance || window.bundleId !== input.identity.bundleId || JSON.stringify(window.within) !== JSON.stringify(input.identity.within))) throw new Error('The selected process changed; read_window again');
+  var woke = input.kind === 'read' && input.wake && native.wakeWebContent ? native.wakeWebContent(input.pid) : false;
   var retained = input.kind === 'manage' && native.retainedRoot ? native.retainedRoot(window) : null;
   var roots = retained ? [retained] : native.roots(input.pid).filter(function (root) {
     var frame = native.describe(root).frame;
@@ -18,6 +48,7 @@ function runBackground(native, input) {
     var liveWindow = native.windows(true).filter(function(w) { return w.pid === window.pid && w.id === window.id; })[0];
     if (!liveWindow || JSON.stringify(liveWindow) !== JSON.stringify(window)) throw new Error('The selected window changed before lifecycle action; nothing was done');
     if (native.userActive && native.userActive(input.pid)) throw new Error('The user is active in this app; no lifecycle input was sent');
+    requireNoPrompt(native, input);
     return native.manage(roots[0], window.pid, input.operation);
   }
   var includeMenus = Boolean(input.includeMenus || (input.state && input.state.includeMenus));
@@ -35,7 +66,7 @@ function runBackground(native, input) {
       queue = queue.concat(children);
     }
   }
-  if (input.kind === 'read') return { window: window, elements: elements, cut: queue.length > 0 || limited, offset: offset, includeMenus: includeMenus };
+  if (input.kind === 'read') return { window: window, elements: elements, cut: queue.length > 0 || limited, offset: offset, includeMenus: includeMenus, woke: woke };
   var expected = input.expected, index = input.element - 1, current = elements[index];
   if (!current || JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The selected control changed; read_window again');
   if (current.secure) throw new Error('Secure controls cannot be read or edited');
@@ -47,6 +78,7 @@ function runBackground(native, input) {
   var before = native.status(), target = refs[index], result;
   if (JSON.stringify(native.describe(target)) !== JSON.stringify(expected)) throw new Error('The selected control changed immediately before input; nothing was done');
   if (native.userActive && native.userActive(input.pid)) throw new Error('The user is active in this app; read_window again after they finish');
+  requireNoPrompt(native, input);
   var actions = { press: 'AXPress', scroll_up: 'AXScrollUp', scroll_down: 'AXScrollDown', scroll_left: 'AXScrollLeft', scroll_right: 'AXScrollRight', show_menu: 'AXShowMenu', confirm: 'AXConfirm', increment: 'AXIncrement', decrement: 'AXDecrement' };
   if (input.action === 'expand' || input.action === 'collapse' || input.action === 'select') {
     result = native.set(target, input.action === 'select' ? 'AXSelected' : 'AXExpanded', input.action !== 'collapse');
@@ -118,6 +150,7 @@ function writable(element, attribute) {
 // Exact AX references survive minimization, unlike window-server bounds. Never infer a new match.
 var retainedWindowRoots = {}, retainedWindowOrder = [];
 function windowRootKey(window) { return window.pid + ':' + window.instance + ':' + window.id; }
+var wokenProcesses = {};
 var backgroundNative = {
   retainedRoot: function (window) {
     var key = windowRootKey(window), ref = retainedWindowRoots[key];
@@ -150,6 +183,24 @@ var backgroundNative = {
     $.AXUIElementSetMessagingTimeout(app, 1.0);
     return axChildren(app, 'AXWindows');
   },
+  promptOnScreen: function (owners) { return promptOnScreen(owners); },
+  // Chromium and Electron apps build their web accessibility tree only for assistive technology, which
+  // sets this attribute (electronjs.org/docs/latest/tutorial/accessibility). Set only when asked, and
+  // only when the app says it is settable and not yet on; the app keeps it until it quits.
+  wakeWebContent: function (pid) {
+    // Some apps never report the attribute back as on, so each process is set at most once per host.
+    var launch = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid), key = pid + ':' + (launch.isNil() || launch.launchDate.isNil() ? '' : String(launch.launchDate.timeIntervalSince1970));
+    if (wokenProcesses[key]) return false;
+    var app = $.AXUIElementCreateApplication(pid), flag = Ref('bool');
+    $.AXUIElementSetMessagingTimeout(app, 1.0);
+    if ($.AXUIElementIsAttributeSettable(app, $('AXManualAccessibility'), flag) !== 0 || !flag[0]) return false;
+    var current = axAttribute(app, 'AXManualAccessibility');
+    if (current !== null && Boolean(ObjC.unwrap(current))) return false;
+    if ($.AXUIElementSetAttributeValue(app, $('AXManualAccessibility'), $(true)) !== 0) return false;
+    wokenProcesses[key] = true;
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(1.0));
+    return true;
+  },
   menus: function (pid) { var menu = axAttribute($.AXUIElementCreateApplication(pid), 'AXMenuBar'); return menu === null ? [] : [menu]; },
   describe: function (element) {
     var secure = axText(element, 'AXSubrole') === 'AXSecureTextField';
@@ -159,8 +210,8 @@ var backgroundNative = {
     var range = selection === null ? null : /location:(\d+) length:(\d+)/.exec(ObjC.unwrap(selection.description));
     var rawValue = secure ? null : axAttribute(element, 'AXValue');
     var value = rawValue === null ? null : ObjC.unwrap(rawValue);
-    var enabled = axAttribute(element, 'AXEnabled'), expanded = axAttribute(element, 'AXExpanded');
-    return { role: axText(element, 'AXRole'), label: secure ? null : axText(element, 'AXTitle') || axText(element, 'AXDescription'), identifier: secure ? null : axText(element, 'AXIdentifier'), enabled: enabled === null ? null : Boolean(ObjC.unwrap(enabled)), expanded: expanded === null ? null : Boolean(ObjC.unwrap(expanded)), value: secure ? null : axText(element, 'AXValue'), fingerprint: secure ? null : valueFingerprint(value), truncated: typeof value === 'string' && value.length > 2000, selection: range === null ? null : range[1] + ':' + range[2], frame: axFrame(element), secure: secure, writable: !secure && writable(element, 'AXValue'), actions: names };
+    var enabled = axAttribute(element, 'AXEnabled'), expanded = axAttribute(element, 'AXExpanded'), orientation = axText(element, 'AXOrientation');
+    return { role: axText(element, 'AXRole'), label: secure ? null : axText(element, 'AXTitle') || axText(element, 'AXDescription'), identifier: secure ? null : axText(element, 'AXIdentifier'), enabled: enabled === null ? null : Boolean(ObjC.unwrap(enabled)), expanded: expanded === null ? null : Boolean(ObjC.unwrap(expanded)), value: secure ? null : axText(element, 'AXValue'), fingerprint: secure ? null : valueFingerprint(value), truncated: typeof value === 'string' && value.length > 2000, selection: range === null ? null : range[1] + ':' + range[2], frame: axFrame(element), orientation: orientation, secure: secure, writable: !secure && writable(element, 'AXValue'), actions: names };
   },
   children: function (element, maximum) { return axChildren(element, 'AXChildren', maximum); },
   textRange: function (element, range, expectedFingerprint) {
