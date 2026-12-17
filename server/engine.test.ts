@@ -1,3 +1,4 @@
+import { SYSTEM_PROMPT_OWNERS } from "../shared/blocks";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, readdir, writeFile } from "node:fs/promises";
@@ -254,7 +255,7 @@ describe("pointer and keyboard actions", () => {
     } });
     await engine.key("cmd+é", 1, "com.apple.TextEdit", 42, "current");
     expect(calls.find((call) => call.name === "resolveKey")?.input).toEqual({ key: "é", flags: 0x100000 });
-    expect(calls.find((call) => call.name === "keyboard")?.input).toEqual({ kind: "key", code: 12, flags: 0x100000, repeat: 1, receiver: "com.apple.TextEdit", receiverPid: 42, sourceId: "test.layout" });
+    expect(calls.find((call) => call.name === "keyboard")?.input).toEqual({ kind: "key", code: 12, flags: 0x100000, repeat: 1, receiver: "com.apple.TextEdit", receiverPid: 42, promptOwners: [...SYSTEM_PROMPT_OWNERS], sourceId: "test.layout" });
   });
   it("carries the checked keyboard process into text and key scripts", async () => {
     const mac = fakeMac();
@@ -283,7 +284,7 @@ describe("pointer and keyboard actions", () => {
     const mac = fakeMac();
     await engineOn(mac).click({ x: 400, y: 220 }, { button: "right", count: 2, modifiers: ["cmd", "shift"] }, OWNER);
     const pointer = mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "pointer");
-    expect(scriptInput(pointer!)).toEqual({ action: "click", x: 400, y: 220, button: 1, count: 2, flags: 0x100000 | 0x20000, expect: [{ x: 400, y: 220, ...OWNER }] });
+    expect(scriptInput(pointer!)).toEqual({ action: "click", x: 400, y: 220, button: 1, count: 2, flags: 0x100000 | 0x20000, promptOwners: [...SYSTEM_PROMPT_OWNERS], expect: [{ x: 400, y: 220, ...OWNER }] });
   });
 
   it("refuses every input action when Paseo lacks Accessibility, before posting anything", async () => {
@@ -333,8 +334,8 @@ describe("pointer and keyboard actions", () => {
     await engine.scroll({ x: 50, y: 60 }, "left", 2, OWNER);
     const inputs = mac.calls.filter((call) => scriptName(call.args) === "pointer").map(scriptInput);
     expect(inputs).toEqual([
-      { action: "scroll", x: 50, y: 60, dy: -1, dx: 0, ticks: 4, expect: [{ x: 50, y: 60, ...OWNER }] },
-      { action: "scroll", x: 50, y: 60, dy: 0, dx: 1, ticks: 2, expect: [{ x: 50, y: 60, ...OWNER }] },
+      { action: "scroll", x: 50, y: 60, dy: -1, dx: 0, ticks: 4, promptOwners: [...SYSTEM_PROMPT_OWNERS], expect: [{ x: 50, y: 60, ...OWNER }] },
+      { action: "scroll", x: 50, y: 60, dy: 0, dx: 1, ticks: 2, promptOwners: [...SYSTEM_PROMPT_OWNERS], expect: [{ x: 50, y: 60, ...OWNER }] },
     ]);
   });
 
@@ -350,7 +351,7 @@ describe("pointer and keyboard actions", () => {
     const mac = fakeMac();
     await engineOn(mac).key("cmd+shift+t", 3, "com.apple.TextEdit");
     const keyboard = mac.calls.find((call) => scriptName(call.args) === "keyboard");
-    expect(scriptInput(keyboard!)).toEqual({ kind: "key", code: 17, flags: 0x100000 | 0x20000, repeat: 3, receiver: "com.apple.TextEdit" });
+    expect(scriptInput(keyboard!)).toEqual({ kind: "key", code: 17, flags: 0x100000 | 0x20000, repeat: 3, receiver: "com.apple.TextEdit", promptOwners: [...SYSTEM_PROMPT_OWNERS] });
   });
 });
 

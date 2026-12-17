@@ -6,8 +6,8 @@ const window = { id: 7, pid: 42, instance: "launch-1", bundleId: "com.apple.Text
 const field = { role: "AXTextArea", label: "Document", value: "before", selection: "0:0", frame: [100, 100, 500, 400], secure: false, writable: true, actions: ["AXPress"] };
 function boundary() {
   const effects: unknown[] = [];
-  const native = { windows: () => [window], roots: () => ["root"], describe: () => field, children: (): string[] => [], set: (...args: unknown[]) => { effects.push(args); return 0; }, perform: (...args: unknown[]) => { effects.push(args); return 0; }, status: () => ({ pid: 99, x: 20, y: 30 }) };
-  const input = { kind: "act", pid: 42, windowId: 7, window, identity: window, element: 1, expected: field, action: "set_value", text: "after" };
+  const native = { promptOnScreen: (): string | null => null, windows: () => [window], roots: () => ["root"], describe: () => field, children: (): string[] => [], set: (...args: unknown[]) => { effects.push(args); return 0; }, perform: (...args: unknown[]) => { effects.push(args); return 0; }, status: () => ({ pid: 99, x: 20, y: 30 }) };
+  const input = { kind: "act", pid: 42, windowId: 7, window, identity: window, element: 1, expected: field, action: "set_value", text: "after", promptOwners: ["com.apple.SecurityAgent"] };
   const run = () => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input });
   return { native, input, effects, run };
 }
@@ -84,6 +84,32 @@ describe("background accessibility boundary", () => {
     b.native.windows = () => [];
     expect(b.run).toThrow("window is gone");
     expect(b.effects).toEqual([]);
+  });
+
+  it("posts no background input while a macOS system prompt is on screen", () => {
+    const b = boundary();
+    b.native.promptOnScreen = () => "com.apple.SecurityAgent";
+    expect(b.run).toThrow("[no-input] A macOS system prompt (com.apple.SecurityAgent) is on screen; no input was sent");
+    expect(b.effects).toEqual([]);
+  });
+
+  it("changes no window state while a macOS system prompt is on screen", () => {
+    const b = boundary();
+    const input = { ...b.input, kind: "manage", operation: "minimize" };
+    const native = { ...b.native, promptOnScreen: () => "com.apple.LocalAuthentication.UIAgent", manage: () => { b.effects.push("minimize"); return { accepted: true, verified: true }; } };
+    expect(() => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input })).toThrow("no input was sent");
+    expect(b.effects).toEqual([]);
+  });
+
+  it("wakes web content only when the read asks for it", () => {
+    const b = boundary();
+    const woken: number[] = [];
+    const native = { ...b.native, wakeWebContent: (pid: number) => { woken.push(pid); return true; } };
+    const read = (wake?: boolean) => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input: { kind: "read", pid: 42, windowId: 7, identity: window, ...(wake === undefined ? {} : { wake }) } });
+    expect(read().woke).toBe(false);
+    expect(woken).toEqual([]);
+    expect(read(true).woke).toBe(true);
+    expect(woken).toEqual([42]);
   });
 
   it("refuses secure controls", () => {

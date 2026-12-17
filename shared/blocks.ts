@@ -2,7 +2,17 @@ export type BuiltInBlock = { bundleId: string; name: string; level: "no-input" |
 
 export const PASEO_BUNDLE_ID = "sh.paseo.desktop";
 
-// Shared by policy and settings so the list the user edits is exactly the list the server enforces.
+// macOS processes that own password, authentication and consent prompts. No input is posted while one
+// of their windows is on screen, in every mode, because a prompt can open over the app being typed into.
+export const SYSTEM_PROMPT_OWNERS: readonly string[] = [
+  "com.apple.SecurityAgent",
+  "com.apple.LocalAuthentication.UIAgent",
+  "com.apple.accessibility.universalAccessAuthWarn",
+  "com.apple.coreservices.uiagent",
+  "com.apple.CoreLocationAgent",
+  "com.apple.UserNotificationCenter",
+];
+
 export const BUILT_IN_BLOCKS: readonly BuiltInBlock[] = [
   { bundleId: PASEO_BUNDLE_ID, name: "Paseo", level: "no-input" },
   { bundleId: "com.apple.Terminal", name: "Terminal", level: "no-input" },
@@ -21,4 +31,10 @@ export const BUILT_IN_BLOCKS: readonly BuiltInBlock[] = [
   { bundleId: "com.apple.Passwords", name: "Passwords", level: "no-view" },
   { bundleId: "com.1password.1password", name: "1Password", level: "no-view" },
   { bundleId: "com.bitwarden.desktop", name: "Bitwarden", level: "no-view" },
+  { bundleId: "com.apple.SecurityAgent", name: "macOS password prompt", level: "no-view" },
+  { bundleId: "com.apple.LocalAuthentication.UIAgent", name: "macOS authentication prompt", level: "no-view" },
+  { bundleId: "com.apple.accessibility.universalAccessAuthWarn", name: "macOS accessibility consent", level: "no-view" },
+  { bundleId: "com.apple.coreservices.uiagent", name: "macOS app security prompt", level: "no-view" },
+  { bundleId: "com.apple.CoreLocationAgent", name: "macOS location consent", level: "no-view" },
+  { bundleId: "com.apple.UserNotificationCenter", name: "macOS system alert", level: "no-view" },
 ];

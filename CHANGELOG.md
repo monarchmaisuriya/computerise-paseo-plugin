@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.20.0] - 2026-12-17
+
+- Computerise sends no input while a macOS password, authentication or consent prompt is on screen, in every mode including Bypass. Keys, clicks, scrolls, drags, background actions and window changes are refused with "A macOS system prompt (...) is on screen; no input was sent", and the agent is told to ask you to answer it. Outside Bypass these prompt windows are also hidden from view.
+- Every input tool result ends with an outcome line and MCP structured content: whether input was not sent, sent or unknown, and whether an expected condition was verified.
+- New `act_control` tool: find a control by selector, optionally scroll to reveal it, act once and verify, in one call. Each input still asks separately in Ask mode. Existing agents need to be recreated to receive it.
+- `wait_window`, `verify_window` and `act_control` accept `stable_samples`, so a value that only passes through the expected state is not reported as verified.
+- `read_window`, `find_control` and `act_control` accept `wake_web_content: true`, which turns on a Chromium or Electron app's web accessibility tree.
+
 ## [0.19.0] - 2026-12-12
 
 - Reopened chats no longer get Computerise's foreground-approval guidance when their provider cannot use it: the provider takes no MCP servers, ignores added instructions, or its Paseo tool policy blocks `open_app`.

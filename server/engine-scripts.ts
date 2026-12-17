@@ -1,4 +1,4 @@
-import { BACKGROUND_NATIVE, BACKGROUND_PROGRAM } from "./background-scripts";
+import { BACKGROUND_NATIVE, BACKGROUND_PROGRAM, PROMPT_GUARD } from "./background-scripts";
 
 // Fixed JXA programs run with `osascript -l JavaScript -e <script> <json>`. Model text never becomes
 // script source: each program reads its one argument with JSON.parse and prints one JSON value.
@@ -116,8 +116,17 @@ ObjC.import('CoreGraphics');
 ${ENCLOSING_APPS}
 ${WINDOW_OWNER_AT}
 ${DISPLAY_LAYOUT}
+${PROMPT_GUARD}
 var MOVED = 5, DOWN = [1, 3, 25], UP = [2, 4, 26], LEFT_DRAGGED = 6, CLICK_STATE = 1, HID_TAP = 0, LINE_UNITS = 1;
+var promptOwners = null, postedEvents = 0;
+// Checked before every pointer event, so a prompt that opens mid-drag stops the rest of the gesture.
+function requireNoPrompt() {
+  var owner = promptOnScreen(promptOwners);
+  if (owner) throw promptRefusal(owner, postedEvents === 0 ? null : 'the gesture stopped after ' + postedEvents + ' pointer events');
+}
 function post(type, x, y, button, flags, clickState) {
+  requireNoPrompt();
+  postedEvents++;
   var e = $.CGEventCreateMouseEvent(null, type, { x: x, y: y }, button);
   if (clickState > 0) $.CGEventSetIntegerValueField(e, CLICK_STATE, clickState);
   $.CGEventSetFlags(e, flags);
@@ -126,6 +135,8 @@ function post(type, x, y, button, flags, clickState) {
 }
 function run(argv) {
   var a = JSON.parse(argv[0]);
+  promptOwners = a.promptOwners;
+  postedEvents = 0;
   if (a.layout && displayLayoutKey(desktopDisplays()) !== displayLayoutKey(a.layout)) throw new Error('The display layout changed before input; take a fresh screenshot');
   for (var i = 0; i < a.expect.length; i++) {
     var e = a.expect[i], o = windowOwnerAt(e.x, e.y);
@@ -152,6 +163,8 @@ function run(argv) {
   } else if (a.action === 'scroll') {
     post(MOVED, a.x, a.y, 0, 0, 0);
     for (var t = 0; t < a.ticks; t++) {
+      requireNoPrompt();
+      postedEvents++;
       $.CGEventPost(HID_TAP, $.CGEventCreateScrollWheelEvent2(null, LINE_UNITS, 2, a.dy, a.dx, 0));
       delay(0.02);
     }
@@ -169,7 +182,16 @@ function run(argv) {
 const keyboard = String.raw`
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
-var HID_TAP = 0;
+${PROMPT_GUARD}
+var HID_TAP = 0, PROMPT_CHECK_EVERY = 10;
+// A prompt that takes key focus also changes the front app, which the check below catches on every
+// character. The window list is read before the first unit and every tenth after it, which keeps
+// typing within its time budget (one read takes about 4 ms).
+function requireNoPromptBefore(owners, done, total, what) {
+  if (done % PROMPT_CHECK_EVERY !== 0 && what === 'typing') return;
+  var owner = promptOnScreen(owners);
+  if (owner) throw promptRefusal(owner, done === 0 ? null : what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : ''));
+}
 function requireReceiver(receiver, receiverPid, done, total, what) {
   $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.001));
   var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -198,6 +220,7 @@ function run(argv) {
   var a = JSON.parse(argv[0]);
   if (a.kind === 'text') {
     for (var i = 0; i < a.units.length; i++) {
+      requireNoPromptBefore(a.promptOwners, i, a.units.length, 'typing');
       requireReceiver(a.receiver, a.receiverPid, i, a.units.length, 'typing');
       postKey(0, true, 0, a.units[i]);
       postKey(0, false, 0, a.units[i]);
@@ -205,6 +228,7 @@ function run(argv) {
     }
   } else if (a.kind === 'key') {
     for (var r = 0; r < a.repeat; r++) {
+      requireNoPromptBefore(a.promptOwners, r, a.repeat, 'key presses');
       requireReceiver(a.receiver, a.receiverPid, r, a.repeat, 'key presses');
       requireInputSource(a.sourceId);
       postKey(a.code, true, a.flags);
@@ -404,7 +428,7 @@ function run(argv) {
   return JSON.stringify({ written: true });
 }`;
 
-const background = `${BACKGROUND_NATIVE}\n${ENCLOSING_APPS}\n${BACKGROUND_PROGRAM}\nfunction run(argv) { return JSON.stringify(runBackground(backgroundNative, JSON.parse(argv[0]))); }`;
+const background = `${PROMPT_GUARD}\n${BACKGROUND_NATIVE}\n${ENCLOSING_APPS}\n${BACKGROUND_PROGRAM}\nfunction run(argv) { return JSON.stringify(runBackground(backgroundNative, JSON.parse(argv[0]))); }`;
 const humanActivity = String.raw`
 ObjC.import('AppKit'); ObjC.import('CoreGraphics');
 function run() {

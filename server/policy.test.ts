@@ -1,3 +1,4 @@
+import { SYSTEM_PROMPT_OWNERS } from "../shared/blocks";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -34,6 +35,13 @@ describe("the blocklist", () => {
     expect(blockLevel(app("com.apple.Terminal"), defaults, "bypass")).toBe("none");
     expect(blockLevel(app("com.apple.Passwords"), defaults, "bypass")).toBe("none");
     expect(blockLevel(app(null), defaults, "bypass")).toBe("no-input");
+  });
+
+  it("hides macOS system prompt windows outside Bypass", () => {
+    for (const bundleId of SYSTEM_PROMPT_OWNERS) {
+      expect(blockLevel(app(bundleId), defaults, "ask")).toBe("no-view");
+      expect(blockLevel(app(bundleId), defaults, "auto")).toBe("no-view");
+    }
   });
 
   it("ignores helper and enclosing app blocks only in Bypass", () => {

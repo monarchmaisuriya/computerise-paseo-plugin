@@ -9,7 +9,7 @@ import { MODE_DESCRIPTIONS } from "../shared/modes";
 import { type Approvals, type ApprovalScopes, singleApp } from "./approvals";
 import type { AuditLog } from "./audit";
 import { center, describeChange, describeElement, type ElementTables, type ExpectedElement, matchLive, pickElement } from "./elements";
-import { activeDisplays, type Capture, LIMITS, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot } from "./engine";
+import { activeDisplays, type Capture, LIMITS, NoInputError, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot } from "./engine";
 import { layoutKey, selectDisplay } from "./displays";
 import { canBeGlobalShortcut } from "./keys";
 import { type AppRef, blockLevel, type ControlStore, type Failsafe, type Lease, LeaseHeldError, MODE_RANK, type RateLimiter } from "./policy";
@@ -21,11 +21,12 @@ import { PLUGIN_VERSION } from "./version";
 import { backgroundActionSchema, describeBackground, windowOperationSchema, type WindowOperation, type BackgroundAction, type BackgroundState, type BackgroundWindow } from "./background";
 import { conditionSchema, selectorSchema, type Condition, type Selector } from "../shared/workflows";
 import { conditionMatches, findControl, matchingControls, renderRecipe, scopeAllows } from "./workflows";
+import { workflowActionSchema } from "../shared/workflows";
 import type { WorkflowStore } from "./access";
 
 // Distinctive name: Paseo preapproves this server's tools by name, so a user's own server must not share it.
 export const SERVER_NAME = "paseo-computerise";
-export const TOOL_NAMES = ["act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
+export const TOOL_NAMES = ["act_control", "act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
 const PATH = "/mcp";
 const MAX_REQUEST_BYTES = 64 * 1024;
 const FRONT_WAIT_MS = 1_000;
@@ -51,7 +52,12 @@ const WAIT_HEARTBEAT_MS = 30_000;
 
 // What one MCP request tells the pipeline: a signal that aborts when its client stops waiting, how
 // long that client waits, and how to tell it the call is still alive.
-type CallContext = { signal?: AbortSignal; maxWaitMs: number; progress?: () => void; epoch?: number };
+type CallContext = { signal?: AbortSignal; maxWaitMs: number; progress?: () => void; epoch?: number; outcome?: Outcome };
+
+// What an action tool did, for code that reads results: whether input reached the Mac, and whether an
+// expected condition was then observed (null when none was checked). Set by the pipeline as it goes,
+// never parsed from message text. A call owns its own object, so nested calls never share one.
+export type Outcome = { input: "not_sent" | "sent" | "unknown"; verified: boolean | null };
 
 function auditFailed(error: unknown): void {
   console.error(`[computerise] audit write failed: ${String(error)}`);
@@ -88,6 +94,12 @@ export function mcpServerEntry(port: number, token: string) {
 }
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: "image/jpeg" };
+
+type ToolResult = { content: Content[]; isError?: true; structuredContent?: Record<string, unknown> };
+
+function outcomeLine(outcome: Outcome): Content {
+  return { type: "text", text: `outcome: ${JSON.stringify(outcome)}` };
+}
 
 // An expected "no" reported to the agent, audited as refused rather than as an error.
 class Refusal extends Error {}
@@ -140,6 +152,8 @@ type PointerArgs = { x?: number; y?: number; element?: number };
 // Touches nothing on the Mac; still subject to identity, stop, mode, and rate checks.
 type PauseSpec<A> = {
   kind: "pause";
+  // Pause tools that send input themselves (through other tools) report an outcome on context.
+  sendsInput?: true;
   run(args: A, agentId: string, context: CallContext): Promise<Content[]>;
 };
 
@@ -508,7 +522,7 @@ export class ComputerMcp {
   }
 
   // turn is the lease turn the action was planned in.
-  private async act<A>(agentId: string, mode: Mode, spec: ActionSpec<A>, args: A, settings: Settings, turn: number, { signal, maxWaitMs, progress, epoch }: CallContext) {
+  private async act<A>(agentId: string, mode: Mode, spec: ActionSpec<A>, args: A, settings: Settings, turn: number, { signal, maxWaitMs, progress, epoch, outcome }: CallContext) {
     const { approvals, scopes } = this.options;
     const working = this.options.lease.workingApp(agentId);
     if (spec.needsWorkingApp && working === null) throw new Refusal("Take a screenshot first, so the plugin knows which app you are working in");
@@ -577,8 +591,13 @@ export class ComputerMcp {
       const interrupt = () => this.options.engine.interrupt();
       signal?.addEventListener("abort", interrupt, { once: true });
       this.nativeOwner.set(agentId, turn);
+      if (outcome) outcome.input = "unknown";
       try {
         await spec.act(args, actual);
+        if (outcome) outcome.input = "sent";
+      } catch (error) {
+        if (outcome && error instanceof NoInputError) outcome.input = "not_sent";
+        throw error;
       } finally {
         this.nativeOwner.delete(agentId);
         signal?.removeEventListener("abort", interrupt);
@@ -619,7 +638,9 @@ export class ComputerMcp {
               requireDisclosure(state, await this.options.settings());
             }
             if (state.cut) throw new Refusal("Input accepted; expected outcome cannot be verified in an incomplete tree");
-            stateText = conditionMatches(state, expected) ? "Expected outcome verified.\n" : "Input accepted; expected outcome timed out.\n";
+            const met = conditionMatches(state, expected);
+            if (outcome) outcome.verified = met;
+            stateText = met ? "Expected outcome verified.\n" : "Input accepted; expected outcome timed out.\n";
           }
           this.backgroundStates.set(agentId, state);
           this.backgroundReadAt.set(agentId, Date.now());
@@ -732,11 +753,15 @@ export class ComputerMcp {
   // Every tool runs through here, in this order: identity, stop, mode, rate limit, then (for tools
   // that touch the screen) corner failsafe, lease, and the read or action path. status skips only the
   // stop and mode checks (InfoSpec). Argument schemas are checked by the MCP server before.
-  private async call<A>(seat: string, tool: string, spec: ToolSpec<A>, args: A, context: CallContext) {
+  private async call<A>(seat: string, tool: string, spec: ToolSpec<A>, args: A, context: CallContext): Promise<ToolResult> {
     const { seats, calls, rates, audit } = this.options;
     let agentId: string | null = null;
     let target: string | null = null;
     const chars = spec.kind === "action" ? spec.chars?.(args) : undefined;
+    // Every tool that can send input reports its outcome, on success and on error alike.
+    const outcome: Outcome | undefined = spec.kind === "action" || (spec.kind === "pause" && spec.sendsInput) ? { input: "not_sent", verified: null } : undefined;
+    context = { ...context, outcome };
+    const finish = (result: ToolResult): ToolResult => (outcome ? { ...result, content: [...result.content, outcomeLine(outcome)], structuredContent: { ...outcome } } : result);
     try {
       agentId = seats.agentFor(seat);
       if (agentId === null) throw new Refusal(NOT_READY);
@@ -754,20 +779,20 @@ export class ComputerMcp {
       await audit.record({ agentId, tool, target, outcome: "ok", chars }).catch(auditFailed);
       this.requireOperation(agentId, context, spec.kind === "info" ? undefined : mode);
       this.options.panel?.activity({ agentId, tool, target, outcome: "ok", chars });
-      if (!result.observed) return { content: result.content };
+      if (!result.observed) return finish({ content: result.content });
       await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
       this.requireOperation(agentId, context, mode);
       const state = await this.stateAfterAction(agentId, result.observed, context);
       const shot = wantsScreenshot(args) ? await this.readAfterAction(agentId, "screenshot", this.screenshotSpec, "No screenshot", context) : [];
       this.requireOperation(agentId, context, mode);
-      return { content: [...result.content, ...state, ...shot] };
+      return finish({ content: [...result.content, ...state, ...shot] });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const outcome = error instanceof Refusal ? `refused: ${message}` : `error: ${message}`;
       const recordedOutcome = tool === "type" || tool === "act_window" ? (error instanceof Refusal ? "refused" : "error") : outcome;
       await audit.record({ agentId, tool, target, outcome: recordedOutcome, chars }).catch(auditFailed);
       this.options.panel?.activity({ agentId, tool, target, outcome: recordedOutcome, chars });
-      return { content: textContent(message), isError: true };
+      return finish({ content: textContent(message), isError: true });
     }
   }
 
@@ -778,7 +803,7 @@ export class ComputerMcp {
     // Annotations are hints for clients; the pipeline above is what enforces the rules.
     const register = <A>(name: (typeof TOOL_NAMES)[number], title: string, description: string, inputSchema: z.ZodRawShape, spec: ToolSpec<A>) => {
       definitions.set(name, spec);
-      mcp.registerTool(name, { title, description, inputSchema, annotations: { readOnlyHint: spec.kind !== "action" && name !== "run_recipe" } }, async (args: unknown, extra: RequestHandlerExtra<ServerRequest, ServerNotification>) => {
+      mcp.registerTool(name, { title, description, inputSchema, annotations: { readOnlyHint: spec.kind !== "action" && !(spec.kind === "pause" && spec.sendsInput) && name !== "run_recipe" } }, async (args: unknown, extra: RequestHandlerExtra<ServerRequest, ServerNotification>) => {
         const key = runningKey(seat, extra.requestId);
         const cancel = new AbortController();
         const closed = () => cancel.abort();
@@ -830,14 +855,14 @@ export class ComputerMcp {
       describe: (args, target) => `${args.action} window ${args.window_id} of ${target.apps[0].name}`,
       act: async (args, target) => { target.lifecycleResult = await engine.manageWindow(target.window!, args.action); },
     });
-    const observe = async (agentId: string, args: { pid: number; window_id: number }, context: CallContext): Promise<BackgroundState> => {
+    const observe = async (agentId: string, args: { pid: number; window_id: number; wake_web_content?: boolean }, context: CallContext): Promise<BackgroundState> => {
       if (context.epoch !== this.epochOf(agentId)) throw new Refusal("This operation was revoked; start a new request");
       if (context.signal?.aborted) throw new Refusal(CLIENT_GONE);
       this.requireRunning(agentId);
       const turn = lease.take(agentId);
       const generation = this.backgroundGeneration;
       const window = await selectedWindow(args.pid, args.window_id, await this.options.settings(), agentId);
-      const state = await engine.backgroundRead(window, { limit: 2000, includeMenus: !this.effectiveScope(agentId)?.windows });
+      const state = await engine.backgroundRead(window, { limit: 2000, includeMenus: !this.effectiveScope(agentId)?.windows, ...(args.wake_web_content ? { wake: true } : {}) });
       const finalSettings = await this.options.settings();
       this.requireRunning(agentId);
       this.requireTurn(agentId, turn);
@@ -861,18 +886,24 @@ export class ComputerMcp {
         return textContent(JSON.stringify(result));
       },
     });
-    const waitCondition = async (agentId: string, args: { pid: number; window_id: number; condition: Condition; timeout_ms?: number }, context: CallContext) => {
-      const start = Date.now(), deadline = start + (args.timeout_ms ?? 5000);
+    // stable_samples reads in a row must match, so a value passing through the expected state on its
+    // way elsewhere is not reported as the outcome; a read that does not match starts the count again.
+    const waitCondition = async (agentId: string, args: { pid: number; window_id: number; condition: Condition; timeout_ms?: number; stable_samples?: number }, context: CallContext) => {
+      const start = Date.now(), deadline = start + (args.timeout_ms ?? 5000), needed = args.stable_samples ?? 1;
+      let matched = 0;
       do {
-        const state = await observe(agentId, args, context);
+        const state = await observe(agentId, { pid: args.pid, window_id: args.window_id }, context);
         if (state.cut) throw new Refusal("The tree is incomplete; cannot verify a unique condition");
-        if (conditionMatches(state, args.condition)) return { met: true, waitedMs: Date.now() - start, state };
+        matched = conditionMatches(state, args.condition) ? matched + 1 : 0;
+        if (matched >= needed) return { met: true, waitedMs: Date.now() - start, state, samples: matched };
         if (Date.now() >= deadline) break;
         await sleep(250, context.signal);
       } while (Date.now() <= deadline);
-      return { met: false, waitedMs: Date.now() - start };
+      return { met: false, waitedMs: Date.now() - start, samples: matched };
     };
-    register<{ pid: number; window_id: number; selector: Selector }>("find_control", "Find control by meaning", "Find exactly one control by role, label, identifier, value or enabled state. Ambiguous or incomplete trees refuse. Establishes a fresh observation for act_window.", { ...windowInput, selector: selectorSchema }, {
+    const stableSamples = z.number().int().min(1).max(5).optional().describe("Reads in a row that must match, 250 ms apart (default 1)");
+    const wakeWebContent = z.boolean().optional().describe("Chromium/Electron apps only: turn on their web accessibility tree first (sets AXManualAccessibility on the app until it quits)");
+    register<{ pid: number; window_id: number; selector: Selector; wake_web_content?: boolean }>("find_control", "Find control by meaning", "Find exactly one control by role, label, identifier, value or enabled state. Ambiguous or incomplete trees refuse. Establishes a fresh observation for act_window.", { ...windowInput, selector: selectorSchema, wake_web_content: wakeWebContent }, {
       kind: "pause", run: async (args, agentId, context) => {
         const state = await observe(agentId, args, context);
         if (state.cut) throw new Refusal("The tree is incomplete; narrow the window before selecting uniquely");
@@ -881,8 +912,8 @@ export class ComputerMcp {
         return textContent(JSON.stringify({ element, control: state.elements[element - 1] }));
       },
     });
-    for (const name of ["wait_window", "verify_window"] as const) register<{ pid: number; window_id: number; condition: Condition; timeout_ms?: number }>(name, name === "wait_window" ? "Wait for window condition" : "Verify window outcome", "Read-only bounded condition checking. Never retries an input action. Returns verified or timed_out and elapsed milliseconds.", { ...windowInput, condition: conditionSchema, timeout_ms: z.number().int().min(100).max(30000).optional() }, {
-      kind: "pause", run: async (args, agentId, context) => { const result = await waitCondition(agentId, args, context); return textContent(JSON.stringify({ outcome: result.met ? "verified" : "timed_out", waitedMs: result.waitedMs })); },
+    for (const name of ["wait_window", "verify_window"] as const) register<{ pid: number; window_id: number; condition: Condition; timeout_ms?: number; stable_samples?: number }>(name, name === "wait_window" ? "Wait for window condition" : "Verify window outcome", "Read-only bounded condition checking. Never retries an input action. stable_samples requires that many matching reads in a row. Returns verified or timed_out and elapsed milliseconds.", { ...windowInput, condition: conditionSchema, timeout_ms: z.number().int().min(100).max(30000).optional(), stable_samples: stableSamples }, {
+      kind: "pause", run: async (args, agentId, context) => { const result = await waitCondition(agentId, args, context); return textContent(JSON.stringify({ outcome: result.met ? "verified" : "timed_out", waitedMs: result.waitedMs, samples: result.samples })); },
     });
     register<{ pid: number; window_id: number }>("preview_window", "Preview selected window", "Capture exactly the selected allowed window without activation. Never captures the whole display as fallback.", windowInput, {
       kind: "pause", run: async (args, agentId, context) => {
@@ -953,14 +984,14 @@ export class ComputerMcp {
         return textContent(JSON.stringify({ outcome: "completed", completed }));
       },
     });
-    register<{ pid: number; window_id: number; offset?: number; limit?: number; include_menus?: boolean }>("read_window", "Read background window", "Read one exact background window without bringing it forward. Page through up to 2000 visited controls with offset/limit; include_menus adds app menus. Use returned element numbers with act_window.", { ...windowInput, offset: z.number().int().min(0).max(1999).optional(), limit: z.number().int().min(1).max(2000).optional(), include_menus: z.boolean().optional() }, {
+    register<{ pid: number; window_id: number; offset?: number; limit?: number; include_menus?: boolean; wake_web_content?: boolean }>("read_window", "Read background window", "Read one exact background window without bringing it forward. Page through up to 2000 visited controls with offset/limit; include_menus adds app menus; wake_web_content turns on a Chromium/Electron app's web accessibility tree first. Use returned element numbers with act_window.", { ...windowInput, offset: z.number().int().min(0).max(1999).optional(), limit: z.number().int().min(1).max(2000).optional(), include_menus: z.boolean().optional(), wake_web_content: wakeWebContent }, {
       kind: "read", background: true,
       run: async (agentId, args, _status, settings) => {
         const window = await selectedWindow(args.pid, args.window_id, settings, agentId);
         if (args.include_menus && this.effectiveScope(agentId)?.windows) throw new Refusal("App-wide menus require an app-level grant, not an exact-window grant");
-        const state = await engine.backgroundRead(window, { offset: args.offset, limit: args.limit, includeMenus: args.include_menus });
+        const state = await engine.backgroundRead(window, { offset: args.offset, limit: args.limit, includeMenus: args.include_menus, ...(args.wake_web_content ? { wake: true } : {}) });
         if (this.appBlock(agentId, state.window, await this.options.settings()) === "no-view") throw new Refusal("The selected app is blocked from view");
-        return { content: textContent(describeBackground(state)), accepted: () => { this.backgroundStates.set(agentId, state); this.backgroundReadAt.set(agentId, Date.now()); } };
+        return { content: textContent(`${state.woke ? `Web content accessibility was turned on for ${state.window.name}; it stays on until the app quits.\n` : ""}${describeBackground(state)}`), accepted: () => { this.backgroundStates.set(agentId, state); this.backgroundReadAt.set(agentId, Date.now()); } };
       },
     });
     register<{ pid: number; window_id: number; element: number; action: BackgroundAction; text?: string; range?: number[]; expected?: Condition }>("act_window", "Act in background window", "Act on a control from the latest window read. Supports typed text/widget/menu actions only where advertised. No activation, global keys, real pointer or clipboard fallback. Optional expected checks a postcondition without repeating input.", { ...windowInput, element: z.number().int().min(1).max(2000), action: backgroundActionSchema, text: z.string().max(LIMITS.typeUnits).optional(), range: z.array(z.number().int().min(0).max(1000000)).length(2).optional(), expected: conditionSchema.optional() }, {
@@ -981,6 +1012,61 @@ export class ComputerMcp {
         for (const [agentId, state] of this.backgroundStates) if (state === target.background) this.clearBackground(agentId);
         const result = await engine.backgroundAct(target.background!, args.element, args.action, args.text, args.range);
         if (result.foregroundChanged || result.pointerChanged) throw new Error("The app accepted the action but changed foreground focus or pointer position. Stop and inspect before retrying");
+      },
+    });
+    // Find, optionally reveal, act once, then verify, in one call. Every input (each reveal scroll and the
+    // final action) goes through act_window's full pipeline, so each asks in Ask mode, is rate limited
+    // and audited, and passes every check. The action is never repeated.
+    const revealDirection = z.enum(["up", "down", "left", "right"]);
+    const actControlAction = workflowActionSchema.exclude(["select_text", "replace_range"]);
+    type ActControlArgs = { pid: number; window_id: number; selector: Selector; action: z.infer<typeof actControlAction>; text?: string; expected: Condition; timeout_ms?: number; stable_samples?: number; reveal?: { direction: z.infer<typeof revealDirection>; max_scroll_steps?: number }; wake_web_content?: boolean };
+    register<ActControlArgs>("act_control", "Find, act and verify", "Find exactly one control by selector, optionally scroll its window's scroll bar to reveal it (reveal.max_scroll_steps, default 0), act on it once, then verify the required expected condition. Each scroll and the action are separate approved inputs; nothing is retried. Reports input sent/not_sent/unknown and verified.", {
+      ...windowInput,
+      selector: selectorSchema,
+      action: actControlAction,
+      text: z.string().max(LIMITS.typeUnits).optional(),
+      expected: conditionSchema,
+      timeout_ms: z.number().int().min(100).max(30000).optional(),
+      stable_samples: stableSamples,
+      reveal: z.object({ direction: revealDirection, max_scroll_steps: z.number().int().min(0).max(10).optional() }).optional(),
+      wake_web_content: wakeWebContent,
+    }, {
+      kind: "pause", sendsInput: true,
+      run: async (args, agentId, context) => {
+        const outcome = context.outcome;
+        if (!outcome) throw new Error("act_control ran without an outcome record");
+        const actSpec = definitions.get("act_window")!;
+        // The worst input state of any step wins: unknown over sent over not_sent.
+        const send = async (actArgs: Record<string, unknown>, step: string) => {
+          const result = await this.call(seat, "act_window", actSpec, { pid: args.pid, window_id: args.window_id, ...actArgs }, context);
+          const input = (result.structuredContent as Outcome | undefined)?.input ?? "unknown";
+          if (input === "unknown" || (input === "sent" && outcome.input === "not_sent")) outcome.input = input;
+          if (result.isError) throw new Error(`act_control stopped at ${step}: ${result.content.flatMap((part) => (part.type === "text" && !part.text.startsWith("outcome: ") ? [part.text] : [])).join("\n")}`);
+        };
+        const remember = (state: BackgroundState) => { this.backgroundStates.set(agentId, state); this.backgroundReadAt.set(agentId, Date.now()); };
+        const maxScrolls = args.reveal?.max_scroll_steps ?? 0;
+        let state = await observe(agentId, args, context);
+        let scrolls = 0;
+        let element: number;
+        for (;;) {
+          if (state.cut) throw new Refusal("The tree is incomplete; narrow the window before selecting uniquely");
+          const found = matchingControls(state, args.selector);
+          if (found.length > 1) throw new Refusal(`The selector matched ${found.length} controls; expected exactly one. Nothing was sent`);
+          if (found.length === 1) { element = found[0]; break; }
+          if (!args.reveal || scrolls >= maxScrolls) throw new Refusal(`No control matched the selector${scrolls ? ` after ${scrolls} scroll steps` : ""}; the action was not sent`);
+          const orientation = args.reveal.direction === "up" || args.reveal.direction === "down" ? "AXVerticalOrientation" : "AXHorizontalOrientation";
+          const bars = state.elements.flatMap((control, index) => (control.role === "AXScrollBar" && control.orientation === orientation && control.enabled !== false ? [index + 1] : []));
+          if (bars.length !== 1) throw new Refusal(`Cannot choose a scroll area: the window has ${bars.length} ${orientation === "AXVerticalOrientation" ? "vertical" : "horizontal"} scroll bars; the action was not sent`);
+          remember(state);
+          await send({ element: bars[0], action: `scroll_${args.reveal.direction}` }, `reveal scroll ${scrolls + 1}`);
+          scrolls++;
+          state = await observe(agentId, { pid: args.pid, window_id: args.window_id }, context);
+        }
+        remember(state);
+        await send({ element, action: args.action, ...(args.text === undefined ? {} : { text: args.text }) }, "the action");
+        const verified = await waitCondition(agentId, { pid: args.pid, window_id: args.window_id, condition: args.expected, timeout_ms: args.timeout_ms, stable_samples: args.stable_samples }, context);
+        outcome.verified = verified.met;
+        return textContent(JSON.stringify({ outcome: verified.met ? "verified" : "timed_out", element, control: state.elements[element - 1], scrolls, waitedMs: verified.waitedMs, samples: verified.samples }));
       },
     });
     // Replaces the SDK's own handler, which only knows this POST's requests.

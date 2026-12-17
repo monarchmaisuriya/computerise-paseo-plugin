@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.19.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.20.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -151,6 +151,14 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 - `read_window` accepts `offset`, `limit`, and `include_menus`. Traversal is capped at 2000 controls, with 200 shown by default. App-wide menus are unavailable under an exact-window grant.
 - `read_text_range` reads up to 2000 UTF-16 units from an observed field. Full-value SHA-256 comparison protects unseen suffixes; values above 1000000 units cannot be fingerprinted for editing.
 - Typed richer actions include show_menu, confirm, select, expand, collapse, increment, decrement, select_text and replace_range when the app supports them. Range is `[start, length]` in UTF-16 units; replacement requires explicit text (empty text deletes). No arbitrary accessibility action, global key or clipboard fallback exists.
+
+### System prompts, outcomes, act_control and Electron apps
+
+- **System prompts stop input in every mode.** While a window of a macOS password, authentication or consent prompt is on screen (`com.apple.SecurityAgent`, `com.apple.LocalAuthentication.UIAgent`, `com.apple.accessibility.universalAccessAuthWarn`, `com.apple.coreservices.uiagent`, `com.apple.CoreLocationAgent`, `com.apple.UserNotificationCenter`), Computerise posts no key, click, scroll, drag, background action or window change, including in Bypass. Pointer gestures and key repeats are checked before every event; typing is checked before the first character and every tenth after it, and stops at once if the prompt takes the front. The agent is told to ask you to answer the prompt. Outside Bypass these windows are also hidden from view. `npm run test:prompt-live` opens a real administrator prompt to check this; the command it authorizes is `true`.
+- **Every input tool reports its outcome.** Results end with `outcome: {"input":"not_sent"|"sent"|"unknown","verified":true|false|null}` and carry the same object as MCP `structuredContent`. `not_sent` means nothing reached the Mac; `unknown` means input may have started; `verified` is set only when an expected condition was checked.
+- **`act_control`** finds one control by selector, optionally scrolls its window's single vertical or horizontal scroll bar to reveal it (`reveal: { direction, max_scroll_steps }`, at most 10, default none), acts once, and verifies the required `expected` condition. Each scroll and the action are separate inputs through `act_window`, so each asks in Ask mode, counts toward the action rate limit and is audited. The action is never repeated.
+- **`stable_samples`** (1 to 5) on `wait_window`, `verify_window` and `act_control` requires that many matching reads in a row, 250 ms apart.
+- **`wake_web_content: true`** on `read_window`, `find_control` and `act_control` turns on a Chromium or Electron app's web accessibility tree by setting `AXManualAccessibility`, as Electron documents for assistive tools. It is off by default because the app keeps the setting until it quits. Apps that never built a tree for their window (or keep their window on another desktop) may still show few controls.
 
 ### Capabilities and permissions
 
