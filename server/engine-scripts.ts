@@ -1,4 +1,4 @@
-import { BACKGROUND_NATIVE, BACKGROUND_PROGRAM, PROMPT_GUARD } from "./background-scripts";
+import { BACKGROUND_NATIVE, BACKGROUND_PROGRAM, NO_INPUT_MARKER, PROMPT_GUARD } from "./background-scripts";
 
 // Fixed JXA programs run with `osascript -l JavaScript -e <script> <json>`. Model text never becomes
 // script source: each program reads its one argument with JSON.parse and prints one JSON value.
@@ -121,8 +121,10 @@ var MOVED = 5, DOWN = [1, 3, 25], UP = [2, 4, 26], LEFT_DRAGGED = 6, CLICK_STATE
 var promptOwners = null, postedEvents = 0;
 // Checked before every pointer event, so a prompt that opens mid-drag stops the rest of the gesture.
 function requireNoPrompt() {
+  var progress = postedEvents === 0 ? null : 'the gesture stopped after ' + postedEvents + ' pointer events';
+  if (escapeHeld()) throw escapeRefusal(progress);
   var owner = promptOnScreen(promptOwners);
-  if (owner) throw promptRefusal(owner, postedEvents === 0 ? null : 'the gesture stopped after ' + postedEvents + ' pointer events');
+  if (owner) throw promptRefusal(owner, progress);
 }
 function post(type, x, y, button, flags, clickState) {
   requireNoPrompt();
@@ -187,10 +189,15 @@ var HID_TAP = 0, PROMPT_CHECK_EVERY = 10;
 // A prompt that takes key focus also changes the front app, which the check below catches on every
 // character. The window list is read before the first unit and every tenth after it, which keeps
 // typing within its time budget (one read takes about 4 ms).
-function requireNoPromptBefore(owners, done, total, what) {
+// Escape is checked before every key. The window list and the focused control are read before the
+// first unit and every tenth after it; a password field is refused outside Bypass (allowSecure).
+function requireNoPromptBefore(a, pid, done, total, what) {
+  var progress = done === 0 ? null : what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : '');
+  if (escapeHeld()) throw escapeRefusal(progress);
   if (done % PROMPT_CHECK_EVERY !== 0 && what === 'typing') return;
-  var owner = promptOnScreen(owners);
-  if (owner) throw promptRefusal(owner, done === 0 ? null : what + ' stopped after ' + done + ' of ' + total + (what === 'typing' ? ' characters' : ''));
+  var owner = promptOnScreen(a.promptOwners);
+  if (owner) throw promptRefusal(owner, progress);
+  if (!a.allowSecureField && pid !== undefined && secureFieldFocused(pid)) throw new Error((progress ? '' : '${NO_INPUT_MARKER}') + 'A password field has keyboard focus; ' + (progress || 'no input was sent') + '. Agents do not type into password fields outside Bypass');
 }
 function requireReceiver(receiver, receiverPid, done, total, what) {
   $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.001));
@@ -220,7 +227,7 @@ function run(argv) {
   var a = JSON.parse(argv[0]);
   if (a.kind === 'text') {
     for (var i = 0; i < a.units.length; i++) {
-      requireNoPromptBefore(a.promptOwners, i, a.units.length, 'typing');
+      requireNoPromptBefore(a, a.receiverPid, i, a.units.length, 'typing');
       requireReceiver(a.receiver, a.receiverPid, i, a.units.length, 'typing');
       postKey(0, true, 0, a.units[i]);
       postKey(0, false, 0, a.units[i]);
@@ -228,7 +235,7 @@ function run(argv) {
     }
   } else if (a.kind === 'key') {
     for (var r = 0; r < a.repeat; r++) {
-      requireNoPromptBefore(a.promptOwners, r, a.repeat, 'key presses');
+      requireNoPromptBefore(a, a.receiverPid, r, a.repeat, 'key presses');
       requireReceiver(a.receiver, a.receiverPid, r, a.repeat, 'key presses');
       requireInputSource(a.sourceId);
       postKey(a.code, true, a.flags);

@@ -108,8 +108,86 @@ describe("background accessibility boundary", () => {
     const read = (wake?: boolean) => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native, input: { kind: "read", pid: 42, windowId: 7, identity: window, ...(wake === undefined ? {} : { wake }) } });
     expect(read().woke).toBe(false);
     expect(woken).toEqual([]);
-    expect(read(true).woke).toBe(true);
+    expect(read(true)).toMatchObject({ woke: true, wokeWith: null });
     expect(woken).toEqual([42]);
+  });
+
+  it("posts no background input while the physical Escape key is held", () => {
+    const b = boundary();
+    Object.assign(b.native, { escapeHeld: () => true });
+    expect(b.run).toThrow("[no-input] You pressed Escape; no input was sent");
+    expect(b.effects).toEqual([]);
+  });
+
+  it.each([["scroll_to_visible", "AXScrollToVisible"], ["cancel", "AXCancel"], ["pick", "AXPick"]])("performs %s only when the control lists %s", (action, axAction) => {
+    const listed = boundary();
+    listed.native.describe = () => ({ ...field, actions: [axAction] });
+    Object.assign(listed.input, { action, expected: { ...field, actions: [axAction] } });
+    expect(listed.run()).toMatchObject({ accepted: true });
+    expect(listed.effects).toEqual([["root", axAction]]);
+    const unlisted = boundary();
+    Object.assign(unlisted.input, { action });
+    expect(unlisted.run).toThrow("does not support that background action");
+    expect(unlisted.effects).toEqual([]);
+  });
+
+  it("focuses a control only when its focus is settable", () => {
+    const focusable = boundary();
+    focusable.native.describe = () => ({ ...field, focusable: true });
+    Object.assign(focusable.input, { action: "focus", expected: { ...field, focusable: true } });
+    expect(focusable.run()).toMatchObject({ accepted: true });
+    expect(focusable.effects).toEqual([["root", "AXFocused", true]]);
+    const fixed = boundary();
+    Object.assign(fixed.input, { action: "focus" });
+    expect(fixed.run).toThrow("cannot take keyboard focus");
+    expect(fixed.effects).toEqual([]);
+  });
+
+  describe("keys for a background window", () => {
+    function keys(focus: { window: string | null; element: string | null; secure?: boolean }, after?: (posted: number) => void) {
+      const b = boundary();
+      const posted: unknown[] = [];
+      Object.assign(b.native, {
+        focus: () => focus,
+        same: (a: string, c: string) => a === c,
+        postKey: (pid: number, event: unknown) => { posted.push([pid, event]); after?.(posted.length); },
+      });
+      const input = { ...b.input, kind: "keys", events: [{ code: 0, flags: 0, unit: 72 }, { code: 0, flags: 0, unit: 105 }] };
+      const run = () => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native: b.native, input });
+      return { run, posted, effects: b.effects };
+    }
+
+    it("posts each key to the observed process when the observed control has focus", () => {
+      const k = keys({ window: "root", element: "root" });
+      expect(k.run()).toEqual({ accepted: true, foregroundChanged: false, pointerChanged: false });
+      expect(k.posted).toEqual([[42, { code: 0, flags: 0, unit: 72 }], [42, { code: 0, flags: 0, unit: 105 }]]);
+      expect(k.effects).toEqual([]);
+    });
+
+    it("posts nothing when another window has focus in the app", () => {
+      const k = keys({ window: "other-window", element: "root" });
+      expect(k.run).toThrow("[no-input] The window no longer has keyboard focus");
+      expect(k.posted).toEqual([]);
+    });
+
+    it("posts nothing when focus is on another control", () => {
+      const k = keys({ window: "root", element: "other-control" });
+      expect(k.run).toThrow("[no-input] Keyboard focus moved off the observed control");
+      expect(k.posted).toEqual([]);
+    });
+
+    it("posts nothing into a password field", () => {
+      const k = keys({ window: "root", element: "root", secure: true });
+      expect(k.run).toThrow("[no-input] A password field has keyboard focus");
+      expect(k.posted).toEqual([]);
+    });
+
+    it("stops before the next key when focus moves mid-text and counts what was sent", () => {
+      const focus = { window: "root", element: "root" };
+      const k = keys(focus, () => { focus.element = "elsewhere"; });
+      expect(k.run).toThrow("Keyboard focus moved off the observed control; read_window again; typing stopped after 1 of 2 keys");
+      expect(k.posted).toHaveLength(1);
+    });
   });
 
   it("refuses secure controls", () => {
@@ -256,5 +334,46 @@ describe("native lifecycle state verification", () => {
     a.native.rememberRoot(window, "old-reference");
     a.native.roots = () => [];
     expect(a.native.retainedRoot(window)).toBeNull();
+  });
+});
+
+describe("waking web content accessibility", () => {
+  function bridge(settable: Record<string, boolean>) {
+    const set: string[] = [];
+    const context = {
+      ObjC: { import() {}, bindFunction() {}, unwrap: (value: unknown) => value, castRefToObject: (value: unknown) => value },
+      Ref: () => [false],
+      $: Object.assign((value: unknown) => value, {
+        NSRunningApplication: { runningApplicationWithProcessIdentifier: () => ({ isNil: () => false, launchDate: { isNil: () => false, timeIntervalSince1970: 1 } }) },
+        AXUIElementCreateApplication: () => ({}),
+        AXUIElementSetMessagingTimeout() {},
+        AXUIElementIsAttributeSettable: (_app: unknown, name: string, flag: boolean[]) => { flag[0] = settable[name] === true; return 0; },
+        AXUIElementCopyAttributeValue: () => 1,
+        AXUIElementSetAttributeValue: (_app: unknown, name: string) => { set.push(name); return 0; },
+        NSRunLoop: { currentRunLoop: { runUntilDate() {} } },
+        NSDate: { dateWithTimeIntervalSinceNow() {} },
+      }),
+    };
+    const native = runInNewContext(`${BACKGROUND_NATIVE}\nbackgroundNative;`, context);
+    return { native, set };
+  }
+
+  it("prefers AXManualAccessibility and sets a process at most once", () => {
+    const b = bridge({ AXManualAccessibility: true, AXEnhancedUserInterface: true });
+    expect(b.native.wakeWebContent(42)).toBe("AXManualAccessibility");
+    expect(b.native.wakeWebContent(42)).toBe(false);
+    expect(b.set).toEqual(["AXManualAccessibility"]);
+  });
+
+  it("falls back to AXEnhancedUserInterface when the app takes only that", () => {
+    const b = bridge({ AXEnhancedUserInterface: true });
+    expect(b.native.wakeWebContent(43)).toBe("AXEnhancedUserInterface");
+    expect(b.set).toEqual(["AXEnhancedUserInterface"]);
+  });
+
+  it("sets nothing when the app takes neither", () => {
+    const b = bridge({});
+    expect(b.native.wakeWebContent(44)).toBe(false);
+    expect(b.set).toEqual([]);
   });
 });

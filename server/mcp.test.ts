@@ -36,6 +36,7 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   manage_window: { pid: 42, window_id: 7, action: "restore" },
   read_window: { pid: 42, window_id: 7 },
   act_window: { pid: 42, window_id: 7, element: 1, action: "press" },
+  type_window: { pid: 42, window_id: 7, element: 1, text: "hello" },
   act_control: { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected: { selector: { role: "AXTextArea" }, state: "exists" } },
   screenshot: {},
   zoom: { region: [0, 0, 100, 100] },
@@ -251,7 +252,7 @@ describe("the computer MCP endpoint", () => {
     const client = await agent("agent-x", "bypass");
     await call(client, "screenshot");
     expect(await call(client, "key", { keys: "cmd+é", layout: "current" })).toMatchObject({ isError: false });
-    expect(mac.calls.find((entry) => entry.method === "key")?.args).toEqual(["cmd+é", 1, "com.apple.TextEdit", 42, "current"]);
+    expect(mac.calls.find((entry) => entry.method === "key")?.args).toEqual(["cmd+é", 1, "com.apple.TextEdit", 42, "current", true]);
     expect(rows).toEqual([]);
   });
 
@@ -401,7 +402,7 @@ describe("the computer MCP endpoint", () => {
     await call(client, "screenshot");
     expect(await call(client, "key", { keys: "cmd++" })).toMatchObject({ isError: false });
     expect(rows).toEqual([]);
-    expect(mac.calls.filter((entry) => entry.method === "key")).toEqual([{ method: "key", args: ["cmd++", 1, "com.apple.TextEdit", 42] }]);
+    expect(mac.calls.filter((entry) => entry.method === "key")).toEqual([{ method: "key", args: ["cmd++", 1, "com.apple.TextEdit", 42, "physical-us", true] }]);
   });
 
   it("still asks for Command-plus in Automatic mode", async () => {
@@ -428,7 +429,8 @@ describe("the computer MCP endpoint", () => {
     const client = await agent("agent-x", "bypass");
     expect(await call(client, "open_app", { name: "Notes" })).toMatchObject({ isError: false });
     expect(await call(client, tool)).toMatchObject({ isError: false });
-    expect(mac.calls.find((entry) => entry.method === tool)?.args.slice(-2)).toEqual(["com.apple.Notes", 43]);
+    // Bypass lets keys reach a focused password field, so the engine gets that permission as well.
+    expect(mac.calls.find((entry) => entry.method === tool)?.args).toEqual(tool === "type" ? ["hello", "com.apple.Notes", 43, true] : ["Return", 1, "com.apple.Notes", 43, "physical-us", true]);
   });
 
   it.each(["screenshot", "open_app"])("refuses process replacement during keyboard approval after %s", async (source) => {
@@ -561,6 +563,102 @@ describe("the computer MCP endpoint", () => {
       expect((await call(client, "read_window")).text).not.toContain("Web content accessibility");
       expect((await call(client, "read_window", { pid: 42, window_id: 7, wake_web_content: true })).text).toContain("Web content accessibility was turned on for TextEdit");
       expect(options.map((opts) => (opts as { wake?: boolean }).wake)).toEqual([undefined, true]);
+    });
+
+    it("names what changed on the control act_window acted on", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      const act = mac.engine.backgroundAct;
+      mac.engine.backgroundAct = async (...args) => { const result = await act(...args); mac.screen.elements[0].value = "pressed"; return result; };
+      expect((await call(client, "act_window")).text).toContain('Changed on the acted control: value "hello" -> "pressed".');
+      await call(client, "read_window");
+      mac.engine.backgroundAct = act;
+      expect((await call(client, "act_window")).text).toContain("No change on the acted control");
+    });
+
+    it("names text that appeared in the window after act_window", async () => {
+      const client = await agent("agent-x", "bypass");
+      mac.screen.elements.push({ role: "AXStaticText", label: null, value: "Draft", frame: [0, 0, 10, 10] } as never);
+      await call(client, "read_window");
+      const act = mac.engine.backgroundAct;
+      mac.engine.backgroundAct = async (...args) => { const result = await act(...args); mac.screen.elements.push({ role: "AXStaticText", label: null, value: "Saved", frame: [0, 0, 10, 10] } as never); return result; };
+      expect((await call(client, "act_window")).text).toContain('New text in the window: "Saved".');
+      await call(client, "read_window");
+      mac.engine.backgroundAct = act;
+      expect((await call(client, "act_window")).text).toContain("No new text appeared in the window.");
+    });
+
+    it("says a control missing from a partial read after the action was not found, not gone", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "read_window");
+      const read = mac.engine.backgroundRead;
+      mac.engine.backgroundRead = async (...args) => ({ ...(await read(...args)), elements: [], cut: true });
+      const text = (await call(client, "act_window")).text;
+      expect(text).toContain("not found again in the partial read");
+      expect(text).not.toContain("New text in the window");
+    });
+
+    it("tells the agent how to see a window that exposes few controls", async () => {
+      const client = await agent("agent-x", "bypass");
+      expect((await call(client, "read_window")).text).toContain("1 controls take an action or input; 0 text lines. Few controls are exposed");
+      mac.screen.elements.push(...[1, 2].map(() => ({ role: "AXButton", label: "OK", value: null, frame: [0, 0, 10, 10] }) as never));
+      expect((await call(client, "read_window")).text).not.toContain("Few controls");
+    });
+
+    it("adds window-local text boxes to preview_window only when ocr is asked for", async () => {
+      const client = await agent("agent-x", "bypass");
+      mac.engine.recognizeCapture = async () => ({ cut: false, observations: [{ text: "Canvas", confidence: 0.9, frame: [1, 2, 3, 4] }] });
+      expect((await call(client, "preview_window")).text).not.toContain("Canvas");
+      expect((await call(client, "preview_window", { pid: 42, window_id: 7, ocr: true })).text).toContain('"text":"Canvas"');
+    });
+
+    describe("type_window", () => {
+      it("sends text to the observed control of a background window and reports it sent", async () => {
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        const result = await call(client, "type_window", { pid: 42, window_id: 7, element: 1, text: "hello" });
+        expect(result).toMatchObject({ isError: false, outcome: { input: "sent", verified: null } });
+        const sent = mac.calls.filter((entry) => entry.method === "backgroundKeys");
+        expect(sent).toHaveLength(1);
+        expect(sent[0].args.slice(1)).toEqual([1, { text: "hello" }]);
+      });
+
+      it("asks in Automatic mode for a Command shortcut", async () => {
+        const client = await agent("agent-x", "auto");
+        await call(client, "read_window");
+        const pending = call(client, "type_window", { pid: 42, window_id: 7, element: 1, keys: "cmd+a" });
+        const { row } = await nextRow(1);
+        expect(row.action).toContain("press cmd+a");
+        approvals.answer(row.requestId, "agent-x", false);
+        expect(await pending).toMatchObject({ isError: true, outcome: { input: "not_sent" } });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundKeys")).toEqual([]);
+      });
+
+      it("refuses without a fresh read, with both text and keys, and for password fields", async () => {
+        const client = await agent("agent-x", "bypass");
+        expect(await call(client, "type_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+        await call(client, "read_window");
+        expect(await call(client, "type_window", { pid: 42, window_id: 7, element: 1, text: "a", keys: "Return" })).toMatchObject({ isError: true, text: "Give either text or keys" });
+        const read = mac.engine.backgroundRead;
+        mac.engine.backgroundRead = async (...args) => { const state = await read(...args); state.elements[0] = { ...state.elements[0], secure: true, value: null }; return state; };
+        await call(client, "read_window");
+        expect(await call(client, "type_window")).toMatchObject({ isError: true, text: expect.stringContaining("Password fields") });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundKeys")).toEqual([]);
+      });
+
+      it("shows type_window as itself in the panel", async () => {
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        await call(client, "type_window", { pid: 42, window_id: 7, element: 1, text: "hi" });
+        expect(panel.snapshot().recent.some((entry) => entry.tool === "type_window" && String(entry.outcome).includes("type"))).toBe(true);
+      });
+
+      it("reports not_sent when the script refuses before the first key", async () => {
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        mac.engine.backgroundKeys = async () => { throw new NoInputError("Keyboard focus moved off the observed control; read_window again; no input was sent"); };
+        expect(await call(client, "type_window")).toMatchObject({ isError: true, text: expect.stringContaining("Keyboard focus moved"), outcome: { input: "not_sent" } });
+      });
     });
 
     describe("act_control", () => {

@@ -19,6 +19,24 @@ function promptOnScreen(owners) {
   }
   return null;
 }
+// The physical Escape key, read from the hardware key state (keycode 53). Holding it stops agent input
+// between events; it never stops the user's own keys.
+function escapeHeld() {
+  return Boolean($.CGEventSourceKeyState(1, 53));
+}
+function escapeRefusal(progress) {
+  return new Error((progress ? '' : '${NO_INPUT_MARKER}') + 'You pressed Escape; ' + (progress || 'no input was sent') + '. Ask before continuing');
+}
+// Whether the control with keyboard focus in this process is a password field.
+function secureFieldFocused(pid) {
+  ObjC.import('ApplicationServices');
+  var app = $.AXUIElementCreateApplication(pid), ref = Ref();
+  $.AXUIElementSetMessagingTimeout(app, 0.8);
+  if ($.AXUIElementCopyAttributeValue(app, $('AXFocusedUIElement'), ref) !== 0) return false;
+  var focused = ObjC.castRefToObject(ref[0]);
+  function text(name) { var r = Ref(); if ($.AXUIElementCopyAttributeValue(focused, $(name), r) !== 0) return null; return ObjC.unwrap(ObjC.castRefToObject(r[0])); }
+  return text('AXRole') === 'AXSecureTextField' || text('AXSubrole') === 'AXSecureTextField';
+}
 function promptRefusal(owner, progress) {
   return new Error((progress ? '' : '${NO_INPUT_MARKER}') + 'A macOS system prompt (' + owner + ') is on screen; ' + (progress || 'no input was sent') + '. Ask the user to answer it; never type into it');
 }`;
@@ -26,8 +44,31 @@ function promptRefusal(owner, progress) {
 // Fixed source shared by the real macOS adapter and the behavioral boundary tests.
 export const BACKGROUND_PROGRAM = String.raw`
 function requireNoPrompt(native, input) {
+  if (native.escapeHeld && native.escapeHeld()) throw new Error('${NO_INPUT_MARKER}You pressed Escape; no input was sent. Ask before continuing');
   var owner = native.promptOnScreen(input.promptOwners);
   if (owner) throw new Error('${NO_INPUT_MARKER}A macOS system prompt (' + owner + ') is on screen; no input was sent. Ask the user to answer it; never type into it');
+}
+// Keys for a background window go to its process with CGEventPostToPid, never to the front app. Before
+// every key the app's focused window and focused control must still be the observed ones, the control
+// must not be a password field, and no prompt or Escape may be present.
+function postKeysToWindow(native, input, root, target, before) {
+  var total = input.events.length;
+  for (var i = 0; i < total; i++) {
+    var progress = i === 0 ? null : 'typing stopped after ' + i + ' of ' + total + ' keys';
+    function refuse(text) { return new Error((progress ? '' : '${NO_INPUT_MARKER}') + text + '; ' + (progress || 'no input was sent')); }
+    if (native.escapeHeld && native.escapeHeld()) throw refuse('You pressed Escape');
+    // Listing every on-screen window is the slowest check, so it runs before the first key and every
+    // tenth after it, as for foreground typing; focus is still checked before every key.
+    var owner = i % 10 === 0 ? native.promptOnScreen(input.promptOwners) : null;
+    if (owner) throw refuse('A macOS system prompt (' + owner + ') is on screen. Ask the user to answer it');
+    var focus = native.focus(input.pid);
+    if (!focus.window || !native.same(focus.window, root)) throw refuse('The window no longer has keyboard focus in its app; read_window again');
+    if (!focus.element || !native.same(focus.element, target)) throw refuse('Keyboard focus moved off the observed control; read_window again');
+    if (focus.secure) throw refuse('A password field has keyboard focus');
+    native.postKey(input.pid, input.events[i]);
+  }
+  var after = native.status();
+  return { accepted: true, foregroundChanged: before.pid !== after.pid, pointerChanged: before.x !== after.x || before.y !== after.y };
 }
 function runBackground(native, input) {
   var windows = native.windows(Boolean(input.includeOffscreen || input.kind === 'manage'));
@@ -36,6 +77,8 @@ function runBackground(native, input) {
   if (!window) throw new Error('The selected window is gone; list_windows and read_window again');
   if (input.identity && (window.instance !== input.identity.instance || window.bundleId !== input.identity.bundleId || JSON.stringify(window.within) !== JSON.stringify(input.identity.within))) throw new Error('The selected process changed; read_window again');
   var woke = input.kind === 'read' && input.wake && native.wakeWebContent ? native.wakeWebContent(input.pid) : false;
+  var wokeWith = typeof woke === 'string' ? woke : null;
+  woke = Boolean(woke);
   var retained = input.kind === 'manage' && native.retainedRoot ? native.retainedRoot(window) : null;
   var roots = retained ? [retained] : native.roots(input.pid).filter(function (root) {
     var frame = native.describe(root).frame;
@@ -66,7 +109,7 @@ function runBackground(native, input) {
       queue = queue.concat(children);
     }
   }
-  if (input.kind === 'read') return { window: window, elements: elements, cut: queue.length > 0 || limited, offset: offset, includeMenus: includeMenus, woke: woke };
+  if (input.kind === 'read') return { window: window, elements: elements, cut: queue.length > 0 || limited, offset: offset, includeMenus: includeMenus, woke: woke, wokeWith: wokeWith };
   var expected = input.expected, index = input.element - 1, current = elements[index];
   if (!current || JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The selected control changed; read_window again');
   if (current.secure) throw new Error('Secure controls cannot be read or edited');
@@ -79,8 +122,12 @@ function runBackground(native, input) {
   if (JSON.stringify(native.describe(target)) !== JSON.stringify(expected)) throw new Error('The selected control changed immediately before input; nothing was done');
   if (native.userActive && native.userActive(input.pid)) throw new Error('The user is active in this app; read_window again after they finish');
   requireNoPrompt(native, input);
-  var actions = { press: 'AXPress', scroll_up: 'AXScrollUp', scroll_down: 'AXScrollDown', scroll_left: 'AXScrollLeft', scroll_right: 'AXScrollRight', show_menu: 'AXShowMenu', confirm: 'AXConfirm', increment: 'AXIncrement', decrement: 'AXDecrement' };
-  if (input.action === 'expand' || input.action === 'collapse' || input.action === 'select') {
+  if (input.kind === 'keys') return postKeysToWindow(native, input, roots[0], target, before);
+  var actions = { press: 'AXPress', scroll_up: 'AXScrollUp', scroll_down: 'AXScrollDown', scroll_left: 'AXScrollLeft', scroll_right: 'AXScrollRight', show_menu: 'AXShowMenu', confirm: 'AXConfirm', increment: 'AXIncrement', decrement: 'AXDecrement', scroll_to_visible: 'AXScrollToVisible', cancel: 'AXCancel', pick: 'AXPick' };
+  if (input.action === 'focus') {
+    if (!current.focusable) throw new Error('This control cannot take keyboard focus; no foreground fallback was used');
+    result = native.set(target, 'AXFocused', true);
+  } else if (input.action === 'expand' || input.action === 'collapse' || input.action === 'select') {
     result = native.set(target, input.action === 'select' ? 'AXSelected' : 'AXExpanded', input.action !== 'collapse');
   } else if (input.action === 'select_text' || input.action === 'replace_range') {
     if (!input.range || input.range[0] < 0 || input.range[1] < 0) throw new Error('A nonnegative text range is required');
@@ -150,7 +197,7 @@ function writable(element, attribute) {
 // Exact AX references survive minimization, unlike window-server bounds. Never infer a new match.
 var retainedWindowRoots = {}, retainedWindowOrder = [];
 function windowRootKey(window) { return window.pid + ':' + window.instance + ':' + window.id; }
-var wokenProcesses = {};
+var wokenProcesses = {}, backgroundSource = null;
 var backgroundNative = {
   retainedRoot: function (window) {
     var key = windowRootKey(window), ref = retainedWindowRoots[key];
@@ -184,6 +231,31 @@ var backgroundNative = {
     return axChildren(app, 'AXWindows');
   },
   promptOnScreen: function (owners) { return promptOnScreen(owners); },
+  escapeHeld: function () { return escapeHeld(); },
+  // The app's focused window and focused control, compared by identity with CFEqual.
+  focus: function (pid) {
+    var app = $.AXUIElementCreateApplication(pid);
+    $.AXUIElementSetMessagingTimeout(app, 1.0);
+    var element = axAttribute(app, 'AXFocusedUIElement');
+    return { window: axAttribute(app, 'AXFocusedWindow'), element: element, secure: element !== null && (axText(element, 'AXRole') === 'AXSecureTextField' || axText(element, 'AXSubrole') === 'AXSecureTextField') };
+  },
+  same: function (a, b) { return Boolean($.CFEqual(a, b)); },
+  // One key down and up from a private event source, so the hardware idle clocks stay the user's.
+  postKey: function (pid, event) {
+    if (!backgroundSource) backgroundSource = $.CGEventSourceCreate(-1);
+    var down = $.CGEventCreateKeyboardEvent(backgroundSource, event.code, true), up = $.CGEventCreateKeyboardEvent(backgroundSource, event.code, false);
+    if (event.unit !== undefined) {
+      var buf = Ref('unsigned short');
+      buf[0] = event.unit;
+      $.CGEventKeyboardSetUnicodeString(down, 1, buf);
+      $.CGEventKeyboardSetUnicodeString(up, 1, buf);
+    }
+    $.CGEventSetFlags(down, event.flags || 0);
+    $.CGEventSetFlags(up, event.flags || 0);
+    $.CGEventPostToPid(pid, down);
+    $.CGEventPostToPid(pid, up);
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.01));
+  },
   // Chromium and Electron apps build their web accessibility tree only for assistive technology, which
   // sets this attribute (electronjs.org/docs/latest/tutorial/accessibility). Set only when asked, and
   // only when the app says it is settable and not yet on; the app keeps it until it quits.
@@ -191,15 +263,22 @@ var backgroundNative = {
     // Some apps never report the attribute back as on, so each process is set at most once per host.
     var launch = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid), key = pid + ':' + (launch.isNil() || launch.launchDate.isNil() ? '' : String(launch.launchDate.timeIntervalSince1970));
     if (wokenProcesses[key]) return false;
-    var app = $.AXUIElementCreateApplication(pid), flag = Ref('bool');
+    var app = $.AXUIElementCreateApplication(pid);
     $.AXUIElementSetMessagingTimeout(app, 1.0);
-    if ($.AXUIElementIsAttributeSettable(app, $('AXManualAccessibility'), flag) !== 0 || !flag[0]) return false;
-    var current = axAttribute(app, 'AXManualAccessibility');
-    if (current !== null && Boolean(ObjC.unwrap(current))) return false;
-    if ($.AXUIElementSetAttributeValue(app, $('AXManualAccessibility'), $(true)) !== 0) return false;
+    // Electron documents AXManualAccessibility; Chrome itself takes only AXEnhancedUserInterface,
+    // which VoiceOver sets. The first one the app accepts is set, once.
+    var names = ['AXManualAccessibility', 'AXEnhancedUserInterface'], chosen = null;
+    for (var n = 0; n < names.length && chosen === null; n++) {
+      var flag = Ref('bool');
+      if ($.AXUIElementIsAttributeSettable(app, $(names[n]), flag) !== 0 || !flag[0]) continue;
+      var current = axAttribute(app, names[n]);
+      if (current !== null && Boolean(ObjC.unwrap(current))) return false;
+      if ($.AXUIElementSetAttributeValue(app, $(names[n]), $(true)) === 0) chosen = names[n];
+    }
+    if (chosen === null) return false;
     wokenProcesses[key] = true;
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(1.0));
-    return true;
+    return chosen;
   },
   menus: function (pid) { var menu = axAttribute($.AXUIElementCreateApplication(pid), 'AXMenuBar'); return menu === null ? [] : [menu]; },
   describe: function (element) {
@@ -211,7 +290,7 @@ var backgroundNative = {
     var rawValue = secure ? null : axAttribute(element, 'AXValue');
     var value = rawValue === null ? null : ObjC.unwrap(rawValue);
     var enabled = axAttribute(element, 'AXEnabled'), expanded = axAttribute(element, 'AXExpanded'), orientation = axText(element, 'AXOrientation');
-    return { role: axText(element, 'AXRole'), label: secure ? null : axText(element, 'AXTitle') || axText(element, 'AXDescription'), identifier: secure ? null : axText(element, 'AXIdentifier'), enabled: enabled === null ? null : Boolean(ObjC.unwrap(enabled)), expanded: expanded === null ? null : Boolean(ObjC.unwrap(expanded)), value: secure ? null : axText(element, 'AXValue'), fingerprint: secure ? null : valueFingerprint(value), truncated: typeof value === 'string' && value.length > 2000, selection: range === null ? null : range[1] + ':' + range[2], frame: axFrame(element), orientation: orientation, secure: secure, writable: !secure && writable(element, 'AXValue'), actions: names };
+    return { role: axText(element, 'AXRole'), label: secure ? null : axText(element, 'AXTitle') || axText(element, 'AXDescription'), identifier: secure ? null : axText(element, 'AXIdentifier'), enabled: enabled === null ? null : Boolean(ObjC.unwrap(enabled)), expanded: expanded === null ? null : Boolean(ObjC.unwrap(expanded)), value: secure ? null : axText(element, 'AXValue'), fingerprint: secure ? null : valueFingerprint(value), truncated: typeof value === 'string' && value.length > 2000, selection: range === null ? null : range[1] + ':' + range[2], frame: axFrame(element), orientation: orientation, secure: secure, writable: !secure && writable(element, 'AXValue'), focusable: !secure && writable(element, 'AXFocused'), actions: names };
   },
   children: function (element, maximum) { return axChildren(element, 'AXChildren', maximum); },
   textRange: function (element, range, expectedFingerprint) {

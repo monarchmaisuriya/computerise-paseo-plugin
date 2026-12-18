@@ -22,12 +22,15 @@ export function blockLevel(app: { bundleId: string | null; within: readonly stri
   return levels.reduce((strictest, level) => (STRICTNESS.indexOf(level) > STRICTNESS.indexOf(strictest) ? level : strictest));
 }
 
+const BUILT_IN_BLOCK_BY_ID = new Map(BUILT_IN_BLOCKS.map((block) => [block.bundleId.toLowerCase(), block]));
+
 // An app without a bundle id cannot be matched against the list, so it is not acted on.
 function ownLevel(bundleId: string | null, settings: Settings, mode?: Mode): BlockLevel {
   if (bundleId === null) return "no-input";
   if (settings.extraNoView.includes(bundleId)) return "no-view";
   if (bundleId === PASEO_BUNDLE_ID) return "no-input";
-  const builtIn = BUILT_IN_BLOCKS.find((block) => block.bundleId === bundleId);
+  // Built-in ids are matched without case: apps differ in how they case their own ids across releases.
+  const builtIn = BUILT_IN_BLOCK_BY_ID.get(bundleId.toLowerCase());
   if (builtIn) return builtIn.level;
   if (settings.extraNoInput.includes(bundleId)) return "no-input";
   return "none";

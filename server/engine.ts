@@ -243,6 +243,20 @@ export class MacEngine {
     requireIntIn("element", element, 1, state.elements.length);
     return this.script("background", { kind: "act", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, action, text, range, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus, promptOwners }, backgroundResultSchema);
   }
+  // Text or one key combination for the observed window's focused control, posted to its process only.
+  backgroundKeys(state: BackgroundState, element: number, input: { text: string } | { keys: string; repeat: number }) {
+    requireIntIn("element", element, 1, state.elements.length);
+    let events: { code: number; flags: number; unit?: number }[];
+    if ("text" in input) {
+      if (input.text.length < 1 || input.text.length > LIMITS.typeUnits) throw new Error(`Expected 1 to ${LIMITS.typeUnits} characters to type, got ${input.text.length}`);
+      events = Array.from({ length: input.text.length }, (_, i) => ({ code: 0, flags: 0, unit: input.text.charCodeAt(i) }));
+    } else {
+      requireIntIn("key repeat", input.repeat, 1, LIMITS.keyRepeat);
+      const { code, flags } = parseKeyCombo(input.keys);
+      events = Array.from({ length: input.repeat }, () => ({ code, flags }));
+    }
+    return this.script("background", { kind: "keys", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, events, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus, promptOwners }, backgroundResultSchema, SCRIPT_TIMEOUT_MS + events.length * MS_PER_TYPED_UNIT);
+  }
   backgroundText(state: BackgroundState, element: number, range: number[]): Promise<{ text: string; fingerprint: string | null }> {
     requireIntIn("element", element, 1, state.elements.length);
     return this.script("background", { kind: "text", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, range, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus }, z.object({ text: z.string().max(2000), fingerprint: z.string().nullable() }));
@@ -253,12 +267,19 @@ export class MacEngine {
     if (JSON.stringify(current) !== JSON.stringify(window)) throw new Error("The selected window changed before capture");
     await mkdir(this.scratchDir, { recursive: true, mode: 0o700 });
     const file = join(this.scratchDir, `${randomUUID()}.jpg`);
+    const scaled = join(this.scratchDir, `${randomUUID()}.jpg`);
+    // Point-sized like screenshot: a Retina capture has twice the pixels and four times the image data.
+    const width = Math.max(1, Math.round(window.width));
     try {
       await this.run("screencapture", ["-x", "-o", "-l", String(window.id), "-t", "jpg", file], CAPTURE_TIMEOUT_MS);
       const after = (await this.backgroundWindows()).find((candidate) => candidate.pid === window.pid && candidate.id === window.id);
       if (JSON.stringify(after) !== JSON.stringify(window)) throw new Error("The selected window changed during capture");
-      return { jpeg: await readFile(file), width: window.width, height: window.height };
-    } finally { await rm(file, { force: true }); }
+      await this.run("sips", ["--resampleWidth", String(width), "-s", "formatOptions", "70", file, "--out", scaled], CAPTURE_TIMEOUT_MS);
+      return { jpeg: await readFile(scaled), width, height: Math.max(1, Math.round(window.height)) };
+    } finally {
+      await rm(file, { force: true });
+      await rm(scaled, { force: true });
+    }
   }
 
   humanActivity(): Promise<{ pid: number | null; idleSeconds: number }> {
@@ -348,20 +369,21 @@ export class MacEngine {
   }
 
   // Bind the observed process too when supplied; another instance of the same app is not the receiver.
-  async type(text: string, receiver: string, receiverPid?: number): Promise<void> {
+  // allowSecureField lets keys reach a focused password field; only Bypass passes it.
+  async type(text: string, receiver: string, receiverPid?: number, allowSecureField = false): Promise<void> {
     if (text.length < 1 || text.length > LIMITS.typeUnits) throw new Error(`Expected 1 to ${LIMITS.typeUnits} characters to type, got ${text.length}`);
     requireBundleId(receiver);
     if (receiverPid !== undefined) requireIntIn("receiver process id", receiverPid, 1, 2_147_483_647);
     await this.controllableDisplay();
     const units = Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
-    await this.script("keyboard", { kind: "text", units, receiver, receiverPid, promptOwners }, postedSchema, SCRIPT_TIMEOUT_MS + units.length * MS_PER_TYPED_UNIT);
+    await this.script("keyboard", { kind: "text", units, receiver, receiverPid, promptOwners, ...(allowSecureField ? { allowSecureField } : {}) }, postedSchema, SCRIPT_TIMEOUT_MS + units.length * MS_PER_TYPED_UNIT);
   }
 
   async resolveKey(combo: string) {
     return this.script("resolveKey", parseCurrentKeyCombo(combo), z.object({ code: z.number().int().min(0).max(127), flags: z.number().int().min(0).max(0x1e0000).refine((flags) => (flags & ~0x1e0000) === 0, "Unexpected keyboard modifier bits"), sourceId: z.string().min(1).max(500) }));
   }
 
-  async key(combo: string, repeat: number, receiver: string, receiverPid?: number, layout: "physical-us" | "current" = "physical-us"): Promise<void> {
+  async key(combo: string, repeat: number, receiver: string, receiverPid?: number, layout: "physical-us" | "current" = "physical-us", allowSecureField = false): Promise<void> {
     requireIntIn("key repeat", repeat, 1, LIMITS.keyRepeat);
     if (layout !== "physical-us" && layout !== "current") throw new Error("Expected physical-us or current keyboard layout mode");
     requireBundleId(receiver);
@@ -369,7 +391,7 @@ export class MacEngine {
     await this.controllableDisplay();
     const resolved = layout === "current" ? await this.resolveKey(combo) : parseKeyCombo(combo);
     const { code, flags } = resolved;
-    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid, promptOwners, ...("sourceId" in resolved ? { sourceId: resolved.sourceId } : {}) }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
+    await this.script("keyboard", { kind: "key", code, flags, repeat, receiver, receiverPid, promptOwners, ...(allowSecureField ? { allowSecureField } : {}), ...("sourceId" in resolved ? { sourceId: resolved.sourceId } : {}) }, postedSchema, SCRIPT_TIMEOUT_MS + repeat * MS_PER_KEY_PRESS);
   }
 
   // Brings a running app forward. Callers re-read the screen afterwards: activation is not reliable.

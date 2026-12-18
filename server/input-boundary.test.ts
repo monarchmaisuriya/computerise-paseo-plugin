@@ -14,7 +14,7 @@ describe("the fixed input scripts at the macOS boundary", () => {
         CGEventPost: (...args: unknown[]) => posts.push(args),
       },
     };
-    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = function () { return null; };\nrun(['{"kind":"key","repeat":1,"code":0,"flags":0,"receiver":"com.apple.TextEdit","receiverPid":42,"sourceId":"old-layout"}']);`, context)).toThrow("input source changed");
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = function () { return null; }; escapeHeld = function () { return false; }; secureFieldFocused = function () { return false; };\nrun(['{"kind":"key","repeat":1,"code":0,"flags":0,"receiver":"com.apple.TextEdit","receiverPid":42,"sourceId":"old-layout"}']);`, context)).toThrow("input source changed");
     expect(posts).toEqual([]);
   });
 
@@ -27,7 +27,7 @@ describe("the fixed input scripts at the macOS boundary", () => {
       TISCopyCurrentKeyboardInputSource: () => ({}), TISGetInputSourceProperty: () => ++reads === 1 ? "old-layout" : "new-layout", kTISPropertyInputSourceID: "id",
       CGEventCreateKeyboardEvent: () => ({}), CGEventSetFlags() {}, CGEventPost: (...args: unknown[]) => posts.push(args),
     }, delay() {} };
-    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = function () { return null; };\nrun(['{"kind":"key","repeat":3,"code":0,"flags":0,"receiver":"com.apple.TextEdit","receiverPid":42,"sourceId":"old-layout"}']);`, context)).toThrow("input source changed");
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = function () { return null; }; escapeHeld = function () { return false; }; secureFieldFocused = function () { return false; };\nrun(['{"kind":"key","repeat":3,"code":0,"flags":0,"receiver":"com.apple.TextEdit","receiverPid":42,"sourceId":"old-layout"}']);`, context)).toThrow("input source changed");
     expect(posts).toHaveLength(2);
   });
   it("posts no events when the native display layout differs from the immutable observation", () => {
@@ -58,7 +58,7 @@ describe("the fixed input scripts at the macOS boundary", () => {
       },
       input: { kind, units: [65, 66, 67], code: 0, flags: 0, repeat: 3, receiver: "com.apple.TextEdit", receiverPid: 42 },
     };
-    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = function () { return null; };\nrun([JSON.stringify(input)]);`, context)).toThrow("stopped after 1 of 3");
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = function () { return null; }; escapeHeld = function () { return false; }; secureFieldFocused = function () { return false; };\nrun([JSON.stringify(input)]);`, context)).toThrow("stopped after 1 of 3");
     expect(posts).toHaveLength(2);
   });
 
@@ -91,7 +91,7 @@ describe("the fixed input scripts at the macOS boundary", () => {
         CGEventPost: (...args: unknown[]) => posts.push(args),
       },
     };
-    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = function () { return null; };\nrun([JSON.stringify({ kind: 'text', units: [65, 66, 67], receiver: 'com.apple.TextEdit' })]);`, context)).toThrow("typing stopped after 1 of 3 characters");
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = function () { return null; }; escapeHeld = function () { return false; }; secureFieldFocused = function () { return false; };\nrun([JSON.stringify({ kind: 'text', units: [65, 66, 67], receiver: 'com.apple.TextEdit' })]);`, context)).toThrow("typing stopped after 1 of 3 characters");
     expect(posts).toHaveLength(2);
   });
 
@@ -116,7 +116,7 @@ describe("the fixed input scripts at the macOS boundary", () => {
   it.each(["text", "key"])("posts no %s while a macOS system prompt is on screen", (kind) => {
     const posts: unknown[] = [];
     const input = JSON.stringify({ kind, units: [65, 66], code: 0, flags: 0, repeat: 2, receiver: "com.apple.TextEdit", receiverPid: 42, promptOwners: ["com.apple.SecurityAgent"] });
-    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = prompt;\nrun([${JSON.stringify(input)}]);`, keyboardContext(() => "com.apple.SecurityAgent", posts))).toThrow("[no-input] A macOS system prompt (com.apple.SecurityAgent) is on screen; no input was sent");
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nescapeHeld = function () { return false; }; secureFieldFocused = function () { return false; };\npromptOnScreen = prompt;\nrun([${JSON.stringify(input)}]);`, keyboardContext(() => "com.apple.SecurityAgent", posts))).toThrow("[no-input] A macOS system prompt (com.apple.SecurityAgent) is on screen; no input was sent");
     expect(posts).toEqual([]);
   });
 
@@ -124,21 +124,21 @@ describe("the fixed input scripts at the macOS boundary", () => {
     const posts: unknown[] = [];
     let checks = 0;
     const input = JSON.stringify({ kind: "text", units: Array.from({ length: 25 }, () => 65), receiver: "com.apple.TextEdit", receiverPid: 42, promptOwners: ["com.apple.SecurityAgent"] });
-    expect(() => runInNewContext(`${SCRIPTS.keyboard}\npromptOnScreen = prompt;\nrun([${JSON.stringify(input)}]);`, keyboardContext(() => (++checks > 1 ? "com.apple.SecurityAgent" : null), posts))).toThrow("typing stopped after 10 of 25 characters");
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nescapeHeld = function () { return false; }; secureFieldFocused = function () { return false; };\npromptOnScreen = prompt;\nrun([${JSON.stringify(input)}]);`, keyboardContext(() => (++checks > 1 ? "com.apple.SecurityAgent" : null), posts))).toThrow("typing stopped after 10 of 25 characters");
     expect(posts).toHaveLength(20);
   });
 
   it("refuses keyboard input when the prompt list is missing", () => {
     const posts: unknown[] = [];
     const context = { ...keyboardContext(() => null, posts), $: { ...keyboardContext(() => null, posts).$, CGWindowListCopyWindowInfo: () => [] } };
-    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nrun(['{"kind":"text","units":[65],"receiver":"com.apple.TextEdit"}']);`, context)).toThrow("prompt list is missing");
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nescapeHeld = function () { return false; };\nrun(['{"kind":"text","units":[65],"receiver":"com.apple.TextEdit"}']);`, context)).toThrow("prompt list is missing");
     expect(posts).toEqual([]);
   });
 
   it("stops a drag at the first pointer event after a prompt opens", () => {
     const posts: unknown[] = [];
     let checks = 0;
-    const script = `${SCRIPTS.pointer}\nwindowOwnerAt = function () { return { pid: 42, bundleId: 'com.apple.TextEdit', within: [] }; };\npromptOnScreen = prompt;\nrun([JSON.stringify(input)]);`;
+    const script = `${SCRIPTS.pointer}\nwindowOwnerAt = function () { return { pid: 42, bundleId: 'com.apple.TextEdit', within: [] }; };\nescapeHeld = function () { return false; };\npromptOnScreen = prompt;\nrun([JSON.stringify(input)]);`;
     expect(() => runInNewContext(script, {
       ObjC: { import() {} },
       $: { CGEventCreateMouseEvent: () => ({}), CGEventSetFlags() {}, CGEventSetIntegerValueField() {}, CGEventPost: (...args: unknown[]) => posts.push(args), CGEventGetLocation: () => ({ x: 20, y: 20 }), CGEventCreate: () => ({}) },
@@ -147,5 +147,47 @@ describe("the fixed input scripts at the macOS boundary", () => {
       input: { action: "drag", from: { x: 10, y: 10 }, to: { x: 20, y: 20 }, promptOwners: ["com.apple.SecurityAgent"], expect: [{ x: 10, y: 10, pid: 42, bundleId: "com.apple.TextEdit", within: [] }, { x: 20, y: 20, pid: 42, bundleId: "com.apple.TextEdit", within: [] }] },
     })).toThrow("the gesture stopped after 3 pointer events");
     expect(posts).toHaveLength(3);
+  });
+
+  it.each(["text", "key"])("posts no %s while the physical Escape key is held", (kind) => {
+    const posts: unknown[] = [];
+    const input = JSON.stringify({ kind, units: [65], code: 0, flags: 0, repeat: 1, receiver: "com.apple.TextEdit", receiverPid: 42, promptOwners: ["com.apple.SecurityAgent"] });
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nescapeHeld = function () { return true; }; secureFieldFocused = function () { return false; };\npromptOnScreen = prompt;\nrun([${JSON.stringify(input)}]);`, keyboardContext(() => null, posts))).toThrow("[no-input] You pressed Escape; no input was sent");
+    expect(posts).toEqual([]);
+  });
+
+  it("stops typing at the next key once Escape is held", () => {
+    const posts: unknown[] = [];
+    let reads = 0;
+    const input = JSON.stringify({ kind: "text", units: [65, 66, 67], receiver: "com.apple.TextEdit", receiverPid: 42, promptOwners: ["com.apple.SecurityAgent"] });
+    const context = { ...keyboardContext(() => null, posts), held: () => ++reads > 2 };
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nescapeHeld = held; secureFieldFocused = function () { return false; };\npromptOnScreen = prompt;\nrun([${JSON.stringify(input)}]);`, context)).toThrow("You pressed Escape; typing stopped after 2 of 3 characters");
+    expect(posts).toHaveLength(4);
+  });
+
+  it.each(["text", "key"])("posts no %s into a focused password field outside Bypass", (kind) => {
+    const posts: unknown[] = [];
+    const input = JSON.stringify({ kind, units: [65], code: 0, flags: 0, repeat: 1, receiver: "com.apple.TextEdit", receiverPid: 42, promptOwners: ["com.apple.SecurityAgent"] });
+    expect(() => runInNewContext(`${SCRIPTS.keyboard}\nescapeHeld = function () { return false; }; secureFieldFocused = function () { return true; };\npromptOnScreen = prompt;\nrun([${JSON.stringify(input)}]);`, keyboardContext(() => null, posts))).toThrow("[no-input] A password field has keyboard focus; no input was sent");
+    expect(posts).toEqual([]);
+  });
+
+  it("types into a focused password field when Bypass allows it", () => {
+    const posts: unknown[] = [];
+    const input = JSON.stringify({ kind: "text", units: [65], receiver: "com.apple.TextEdit", receiverPid: 42, promptOwners: ["com.apple.SecurityAgent"], allowSecureField: true });
+    runInNewContext(`${SCRIPTS.keyboard}\nescapeHeld = function () { return false; }; secureFieldFocused = function () { return true; };\npromptOnScreen = prompt;\nrun([${JSON.stringify(input)}]);`, keyboardContext(() => null, posts));
+    expect(posts).toHaveLength(2);
+  });
+
+  it("stops a pointer gesture when Escape is held", () => {
+    const posts: unknown[] = [];
+    const script = `${SCRIPTS.pointer}\nwindowOwnerAt = function () { return { pid: 42, bundleId: 'com.apple.TextEdit', within: [] }; };\nescapeHeld = function () { return true; };\npromptOnScreen = function () { return null; };\nrun([JSON.stringify(input)]);`;
+    expect(() => runInNewContext(script, {
+      ObjC: { import() {} },
+      $: { CGEventCreateMouseEvent: () => ({}), CGEventSetFlags() {}, CGEventPost: (...args: unknown[]) => posts.push(args), CGEventGetLocation: () => ({ x: 50, y: 50 }), CGEventCreate: () => ({}) },
+      delay() {},
+      input: { action: "move", x: 50, y: 50, promptOwners: ["com.apple.SecurityAgent"], expect: [{ x: 50, y: 50, pid: 42, bundleId: "com.apple.TextEdit", within: [] }] },
+    })).toThrow("[no-input] You pressed Escape");
+    expect(posts).toEqual([]);
   });
 });
