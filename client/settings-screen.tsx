@@ -66,6 +66,17 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
           {hasDraft && <Text style={{ color: theme.colors.foregroundMuted, padding: 12 }}>Save your edits below before changing screenshot privacy.</Text>}
         </SettingsCard>
       </SettingsSection>
+      <SettingsSection title="Background clicks">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Let agents click background windows"
+            hint="click_window clicks a point in a window you are not using, without moving your pointer or changing the front app. It relies on an undocumented macOS call; off refuses every background click, in every mode including Bypass."
+            value={settings.values.backgroundClicks}
+            disabled={settings.saving || hasDraft}
+            onValueChange={(on) => save({ ...settings.values, backgroundClicks: on })}
+          />
+        </SettingsCard>
+      </SettingsSection>
       <SettingsSection title="Blocked apps" info="These built-in and additional app blocks apply outside Bypass. Bypass ignores input blocks, hidden-app rules and app/window restrictions, including terminals, system and credential apps. Saved rules resume when Bypass ends. Stop, pause and the refusal to send input while a macOS password or consent prompt is on screen remain enforced. Password-field values stay redacted, but screenshots may show sensitive visible content.">
         <SettingsCard>
           <SettingsInput label="Extra apps with input blocked" hint="Bundle IDs separated by commas or new lines." initialValue={settings.values.extraNoInput.join("\n")} disabled={settings.saving} onChangeText={setNoInput} />

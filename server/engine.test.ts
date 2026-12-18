@@ -533,6 +533,17 @@ describe("background windows", () => {
     expect(input).toMatchObject({ kind: "keys", pid: 42, windowId: 7, element: 1, expected: FIELD, events: [{ code: 0, flags: 0, unit: 72 }, { code: 0, flags: 0, unit: 233 }], promptOwners: [...SYSTEM_PROMPT_OWNERS] });
   });
 
+  it("sends a click as one click request for the observed window and refuses a third click before touching macOS", async () => {
+    const mac = fakeMac();
+    const engine = engineOn(mac);
+    await engine.backgroundClick(state, { x: 10, y: 20 }, "right", 1);
+    const input = scriptInput(mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "background")!);
+    expect(input).toMatchObject({ kind: "click", pid: 42, windowId: 7, window: BACKGROUND_WINDOW, point: { x: 10, y: 20 }, button: "right", count: 1, promptOwners: [...SYSTEM_PROMPT_OWNERS] });
+    mac.calls.length = 0;
+    expect(() => engine.backgroundClick(state, { x: 10, y: 20 }, "left", 3)).toThrow("click count");
+    expect(mac.calls).toHaveLength(0);
+  });
+
   it("repeats one key combination and refuses out-of-range input before touching macOS", async () => {
     const mac = fakeMac();
     const engine = engineOn(mac);

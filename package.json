@@ -1,7 +1,7 @@
 {
   "name": "computerise",
   "private": true,
-  "version": "0.22.0",
+  "version": "0.23.0",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -21,6 +21,7 @@
     "test:live": "COMPUTERISE_LIVE=1 vitest run server/engine.live.test.ts",
     "test:background-live": "COMPUTERISE_BACKGROUND_LIVE=1 vitest run server/background.live.test.ts",
     "test:prompt-live": "COMPUTERISE_PROMPT_LIVE=1 vitest run server/prompt-guard.live.test.ts",
+    "test:click-window-live": "COMPUTERISE_CLICK_WINDOW_LIVE=1 vitest run server/click-window.live.test.ts",
     "test:type-window-live": "COMPUTERISE_TYPE_WINDOW_LIVE=1 vitest run server/type-window.live.test.ts"
   },
   "devDependencies": {

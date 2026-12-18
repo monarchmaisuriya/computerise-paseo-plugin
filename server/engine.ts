@@ -257,6 +257,11 @@ export class MacEngine {
     }
     return this.script("background", { kind: "keys", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, events, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus, promptOwners }, backgroundResultSchema, SCRIPT_TIMEOUT_MS + events.length * MS_PER_TYPED_UNIT);
   }
+  // A left, right or double click at a window-local point of the observed window, posted to its process only.
+  backgroundClick(state: BackgroundState, point: { x: number; y: number }, button: "left" | "right", count: number) {
+    requireIntIn("click count", count, 1, 2);
+    return this.script("background", { kind: "click", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, point, button, count, promptOwners }, backgroundResultSchema);
+  }
   backgroundText(state: BackgroundState, element: number, range: number[]): Promise<{ text: string; fingerprint: string | null }> {
     requireIntIn("element", element, 1, state.elements.length);
     return this.script("background", { kind: "text", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, expected: state.elements[element - 1], element, range, offset: state.offset, limit: state.elements.length, includeMenus: state.includeMenus }, z.object({ text: z.string().max(2000), fingerprint: z.string().nullable() }));

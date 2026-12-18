@@ -37,6 +37,7 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   read_window: { pid: 42, window_id: 7 },
   act_window: { pid: 42, window_id: 7, element: 1, action: "press" },
   type_window: { pid: 42, window_id: 7, element: 1, text: "hello" },
+  click_window: { pid: 42, window_id: 7, x: 10, y: 20 },
   act_control: { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected: { selector: { role: "AXTextArea" }, state: "exists" } },
   screenshot: {},
   zoom: { region: [0, 0, 100, 100] },
@@ -658,6 +659,64 @@ describe("the computer MCP endpoint", () => {
         await call(client, "read_window");
         mac.engine.backgroundKeys = async () => { throw new NoInputError("Keyboard focus moved off the observed control; read_window again; no input was sent"); };
         expect(await call(client, "type_window")).toMatchObject({ isError: true, text: expect.stringContaining("Keyboard focus moved"), outcome: { input: "not_sent" } });
+      });
+    });
+
+    describe("click_window", () => {
+      const clicksOn = () => { currentSettings = settingsSchema.parse({ backgroundClicks: true }); };
+
+      it("refuses in every mode while Background clicks is off, before anything is posted", async () => {
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        expect(await call(client, "click_window")).toMatchObject({ isError: true, text: expect.stringContaining("Background clicks are off"), outcome: { input: "not_sent" } });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundClick")).toEqual([]);
+      });
+
+      it("clicks the window-local point of the observed window and reports it sent", async () => {
+        clicksOn();
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        expect(await call(client, "click_window", { pid: 42, window_id: 7, x: 10, y: 20, button: "left", count: 2 })).toMatchObject({ isError: false, outcome: { input: "sent", verified: null } });
+        const sent = mac.calls.filter((entry) => entry.method === "backgroundClick");
+        expect(sent).toHaveLength(1);
+        expect(sent[0].args.slice(1)).toEqual([{ x: 10, y: 20 }, "left", 2]);
+      });
+
+      it("refuses without read_window, a preview alone does not count", async () => {
+        clicksOn();
+        const client = await agent("agent-x", "bypass");
+        await call(client, "preview_window");
+        expect(await call(client, "click_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundClick")).toEqual([]);
+      });
+
+      it("refuses a point outside the window and a double right click", async () => {
+        clicksOn();
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        expect(await call(client, "click_window", { pid: 42, window_id: 7, x: 100000, y: 20 })).toMatchObject({ isError: true, text: expect.stringContaining("outside the window") });
+        expect(await call(client, "click_window", { pid: 42, window_id: 7, x: 10, y: 20, button: "right", count: 2 })).toMatchObject({ isError: true, text: expect.stringContaining("Double click is left only") });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundClick")).toEqual([]);
+      });
+
+      it("asks in Ask mode and posts nothing when denied", async () => {
+        clicksOn();
+        const client = await agent("agent-x", "ask");
+        await call(client, "read_window");
+        const pending = call(client, "click_window");
+        const { row } = await nextRow(1);
+        expect(row.action).toContain("click at 10,20 in background window 7");
+        approvals.answer(row.requestId, "agent-x", false);
+        expect(await pending).toMatchObject({ isError: true, outcome: { input: "not_sent" } });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundClick")).toEqual([]);
+      });
+
+      it("shows click_window as itself in the panel", async () => {
+        clicksOn();
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        await call(client, "click_window");
+        expect(panel.snapshot().recent.some((entry) => entry.tool === "click_window" && String(entry.outcome).includes("click"))).toBe(true);
       });
     });
 
