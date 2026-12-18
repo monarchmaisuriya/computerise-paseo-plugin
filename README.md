@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.20.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.22.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -159,6 +159,24 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 - **`act_control`** finds one control by selector, optionally scrolls its window's single vertical or horizontal scroll bar to reveal it (`reveal: { direction, max_scroll_steps }`, at most 10, default none), acts once, and verifies the required `expected` condition. Each scroll and the action are separate inputs through `act_window`, so each asks in Ask mode, counts toward the action rate limit and is audited. The action is never repeated.
 - **`stable_samples`** (1 to 5) on `wait_window`, `verify_window` and `act_control` requires that many matching reads in a row, 250 ms apart.
 - **`wake_web_content: true`** on `read_window`, `find_control` and `act_control` turns on a Chromium or Electron app's web accessibility tree by setting `AXManualAccessibility`, as Electron documents for assistive tools. It is off by default because the app keeps the setting until it quits. Apps that never built a tree for their window (or keep their window on another desktop) may still show few controls.
+
+### Background typing, Escape, password fields and wider blocks
+
+- **`type_window`** types text, or presses one key combination, into the focused control of a background window, posting keys to that app's process only (`CGEventPostToPid` with a private event source). It never brings the app forward, moves the pointer, or uses global keys. Before every key it checks that the app's focused window and focused control are still the ones in your latest `read_window`, that the control is not a password field, and that Escape is not held; system prompts are checked before the first key and every tenth after it. Use `act_window` with `focus` first when the control is `[focusable]` but not focused. Command, Control and Option shortcuts always ask. Background clicks are not offered: they need private macOS calls.
+- **Escape stops agent input.** Holding the physical Escape key stops typing, key presses, pointer gestures, background actions and `type_window` before their next event.
+- **Password fields.** Outside Bypass, foreground `type` and `key` are refused while the front app's focused control is a password field.
+- **More built-in blocks.** More terminals (kitty, Alacritty, WezTerm, Hyper, Prompt, Termius, Tabby, Rio, Wave, Warp Preview) and password managers (KeePassXC, Dashlane, LastPass, Enpass, NordPass, RoboForm, Keeper, Proton Pass, Strongbox, older 1Password) are blocked outside Bypass, along with the macOS login window and authorization host, which also stop all input while on screen. Built-in bundle ids now match without regard to case, as Apple documents bundle ids as case-insensitive.
+- **`act_window` actions** `scroll_to_visible`, `cancel`, `pick` (when the control lists them) and `focus` (when its focus is settable). Recipes and `act_control` accept them too.
+- **`wake_web_content`** falls back to `AXEnhancedUserInterface` for apps such as Chrome that do not take `AXManualAccessibility`, and says which it set.
+- **`act_window` names what changed** on the acted control (value, enabled, expanded, selection), or says it is gone. When the read after the action is partial, a missing control is reported as not found again rather than gone.
+
+### Smaller previews and clearer reads
+
+- **`preview_window`** returns the window at point size (half the width of a Retina capture, about a quarter of the image data) and accepts `ocr: true`, which returns window-local text boxes for apps that draw their own interface.
+- **`read_window`** opens with how many controls take an action or input and how many text lines it found. When a whole-window read finds fewer than 3 controls, it says the app may draw its own interface and points to `wake_web_content` or `preview_window` with OCR.
+- **`act_window` names new text** that appeared anywhere in the window after the action (a "Saved" note, an error banner), up to 10 lines, when both reads cover the whole window.
+- **`type_window`** checks for system prompts before the first key and every tenth after it, as foreground typing does; focus, password field and Escape are still checked before every key. Its keys use physical US key positions.
+- Typing into a password field in Bypass is refused if the agent left Bypass while the action waited.
 
 ### Capabilities and permissions
 

@@ -18,7 +18,7 @@ import { sleep } from "./sleep";
 import type { TokenAuthority, TokenScope } from "./tokens";
 import type { PanelState } from "./panel-state";
 import { PLUGIN_VERSION } from "./version";
-import { backgroundActionSchema, describeBackground, windowOperationSchema, type WindowOperation, type BackgroundAction, type BackgroundState, type BackgroundWindow } from "./background";
+import { backgroundActionSchema, controlChanges, describeBackground, newTexts, windowOperationSchema, type WindowOperation, type BackgroundAction, type BackgroundState, type BackgroundWindow } from "./background";
 import { conditionSchema, selectorSchema, type Condition, type Selector } from "../shared/workflows";
 import { conditionMatches, findControl, matchingControls, renderRecipe, scopeAllows } from "./workflows";
 import { workflowActionSchema } from "../shared/workflows";
@@ -26,7 +26,7 @@ import type { WorkflowStore } from "./access";
 
 // Distinctive name: Paseo preapproves this server's tools by name, so a user's own server must not share it.
 export const SERVER_NAME = "paseo-computerise";
-export const TOOL_NAMES = ["act_control", "act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
+export const TOOL_NAMES = ["act_control", "act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "type_window", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
 const PATH = "/mcp";
 const MAX_REQUEST_BYTES = 64 * 1024;
 const FRONT_WAIT_MS = 1_000;
@@ -65,7 +65,7 @@ function auditFailed(error: unknown): void {
 
 export type Engine = Pick<
   MacEngine,
-  "status" | "windowAt" | "activate" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture" | "manageWindow"
+  "status" | "windowAt" | "activate" | "backgroundKeys" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture" | "manageWindow"
 >;
 
 export interface ComputerMcpOptions {
@@ -121,7 +121,7 @@ function capturedPid(status: ScreenStatus, settings: Settings): number | null {
 // What an action acts on: the receivers (the apps that get the input) and, for pointer actions,
 // the point, plus the control it names when given by element number. live is the window read just
 // before acting, for an element action.
-type Target = { apps: AppRef[]; point: Point | null; element: ExpectedElement | null; live?: UiSnapshot; background?: BackgroundState; window?: BackgroundWindow; lifecycleResult?: { accepted: true; verified: boolean } };
+type Target = { apps: AppRef[]; point: Point | null; element: ExpectedElement | null; allowSecureField?: true; live?: UiSnapshot; background?: BackgroundState; window?: BackgroundWindow; lifecycleResult?: { accepted: true; verified: boolean } };
 
 // The front window's controls just before an action, compared with a read after it; before is null
 // when nothing was read (no app in front, or one blocked from view).
@@ -132,6 +132,8 @@ type Observed = { before: { pid: number; elements: UiSnapshot["elements"] } | nu
 type ActionSpec<A> = {
   kind: "action";
   background?: true;
+  // The tool name the panel shows for a background action; act_window when unset.
+  backgroundTool?: "type_window";
   lifecycle?: true;
   needsWorkingApp: boolean;
   // Pointer actions the user may allow for one app for the rest of the turn. Typing, keys, and
@@ -145,6 +147,8 @@ type ActionSpec<A> = {
   after?(agentId: string, args: A, target: Target): void;
   chars?(args: A): number;
   expected?(args: A): Condition | undefined;
+  // The control a background action targets, as observed before it, for reporting what changed.
+  acted?(args: A, observed: BackgroundState): BackgroundState["elements"][number] | undefined;
 };
 
 type PointerArgs = { x?: number; y?: number; element?: number };
@@ -585,6 +589,8 @@ export class ComputerMcp {
       const finalSettings = await this.options.settings();
       this.requireInputAllowed(agentId, actual.apps, finalSettings);
       this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
+      // Typing into a password field was allowed because the agent was in Bypass when the target was chosen.
+      if (actual.allowSecureField && this.requireRunning(agentId) !== "bypass") throw new Refusal("The agent left Bypass while this action waited; nothing was done");
       if (!spec.background && !spec.lifecycle && this.effectiveScope(agentId)) throw new Refusal("Foreground input is outside this agent's current window restrictions");
       if (actual.background) this.requireWindowScope(agentId, actual.background.window);
       if (actual.window) this.requireWindowScope(agentId, actual.window);
@@ -644,11 +650,15 @@ export class ComputerMcp {
           }
           this.backgroundStates.set(agentId, state);
           this.backgroundReadAt.set(agentId, Date.now());
+          const acted = spec.acted?.(args, actual.background);
+          if (acted) stateText += `${controlChanges(acted, state)}\n`;
+          const appeared = newTexts(actual.background, state);
+          if (appeared) stateText += `${appeared}\n`;
           stateText += describeBackground(state);
         } catch (error) {
           stateText = `No state after the accepted action: ${error instanceof Error ? error.message : String(error)}`;
         }
-        this.options.panel?.activity({ agentId, tool: "act_window", target: `${actual.apps[0].bundleId}:window:${actual.background.window.id}`, outcome: `${description}; ${stateText.startsWith("Expected outcome verified") ? "verified" : "accepted"}` });
+        this.options.panel?.activity({ agentId, tool: spec.backgroundTool ?? "act_window", target: `${actual.apps[0].bundleId}:window:${actual.background.window.id}`, outcome: `${description}; ${stateText.startsWith("Expected outcome verified") ? "verified" : "accepted"}` });
         return { content: textContent(`Background action accepted${stateText.startsWith("Expected outcome verified") ? "" : "; the intended effect is not verified"}.\n${stateText}`), target: actual.apps[0].bundleId };
       }
       const observed: Observed = { before, max };
@@ -915,7 +925,7 @@ export class ComputerMcp {
     for (const name of ["wait_window", "verify_window"] as const) register<{ pid: number; window_id: number; condition: Condition; timeout_ms?: number; stable_samples?: number }>(name, name === "wait_window" ? "Wait for window condition" : "Verify window outcome", "Read-only bounded condition checking. Never retries an input action. stable_samples requires that many matching reads in a row. Returns verified or timed_out and elapsed milliseconds.", { ...windowInput, condition: conditionSchema, timeout_ms: z.number().int().min(100).max(30000).optional(), stable_samples: stableSamples }, {
       kind: "pause", run: async (args, agentId, context) => { const result = await waitCondition(agentId, args, context); return textContent(JSON.stringify({ outcome: result.met ? "verified" : "timed_out", waitedMs: result.waitedMs, samples: result.samples })); },
     });
-    register<{ pid: number; window_id: number }>("preview_window", "Preview selected window", "Capture exactly the selected allowed window without activation. Never captures the whole display as fallback.", windowInput, {
+    register<{ pid: number; window_id: number; ocr?: boolean }>("preview_window", "Preview selected window", "Capture exactly the selected allowed window without activation, at point size. Never captures the whole display as fallback. Optional ocr returns window-local text boxes, for apps that draw their own interface.", { ...windowInput, ocr: z.boolean().optional() }, {
       kind: "pause", run: async (args, agentId, context) => {
         const state = await observe(agentId, args, context);
         const generation = this.backgroundGeneration;
@@ -927,7 +937,10 @@ export class ComputerMcp {
         if (generation !== this.backgroundGeneration || context.epoch !== this.epochOf(agentId)) throw new Refusal("Preview access was revoked");
         if (context.signal?.aborted || this.appBlock(agentId, state.window, finalSettings) === "no-view") throw new Refusal("Preview access was revoked");
         if (shot.jpeg.length > 10 * 1024 * 1024) throw new Refusal("The window preview exceeds 10 MB");
-        return [{ type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" }, { type: "text", text: `Selected window ${state.window.id}, ${shot.width} x ${shot.height}; historical capture` }];
+        const recognized = await this.captureText(shot, args.ocr);
+        this.requireRunning(agentId); this.requireTurn(agentId, turn);
+        if (generation !== this.backgroundGeneration || context.epoch !== this.epochOf(agentId) || context.signal?.aborted) throw new Refusal("Preview access was revoked");
+        return [{ type: "image", data: shot.jpeg.toString("base64"), mimeType: "image/jpeg" }, { type: "text", text: `Selected window ${state.window.id}, ${shot.width} x ${shot.height}; historical capture` }, ...recognized];
       },
     });
     register<{ operation: "acquire" | "yield" | "cancel" | "status"; timeout_ms?: number }>("control_queue", "Control queue", "Join the FIFO control queue, yield ownership, cancel waiting, or read status. Acquiring control never approves an input action.", { operation: z.enum(["acquire", "yield", "cancel", "status"]), timeout_ms: z.number().int().min(100).max(30000).optional() }, {
@@ -991,12 +1004,13 @@ export class ComputerMcp {
         if (args.include_menus && this.effectiveScope(agentId)?.windows) throw new Refusal("App-wide menus require an app-level grant, not an exact-window grant");
         const state = await engine.backgroundRead(window, { offset: args.offset, limit: args.limit, includeMenus: args.include_menus, ...(args.wake_web_content ? { wake: true } : {}) });
         if (this.appBlock(agentId, state.window, await this.options.settings()) === "no-view") throw new Refusal("The selected app is blocked from view");
-        return { content: textContent(`${state.woke ? `Web content accessibility was turned on for ${state.window.name}; it stays on until the app quits.\n` : ""}${describeBackground(state)}`), accepted: () => { this.backgroundStates.set(agentId, state); this.backgroundReadAt.set(agentId, Date.now()); } };
+        return { content: textContent(`${state.woke ? `Web content accessibility was turned on for ${state.window.name}${state.wokeWith ? ` (${state.wokeWith})` : ""}; it stays on until the app quits.\n` : ""}${describeBackground(state)}`), accepted: () => { this.backgroundStates.set(agentId, state); this.backgroundReadAt.set(agentId, Date.now()); } };
       },
     });
     register<{ pid: number; window_id: number; element: number; action: BackgroundAction; text?: string; range?: number[]; expected?: Condition }>("act_window", "Act in background window", "Act on a control from the latest window read. Supports typed text/widget/menu actions only where advertised. No activation, global keys, real pointer or clipboard fallback. Optional expected checks a postcondition without repeating input.", { ...windowInput, element: z.number().int().min(1).max(2000), action: backgroundActionSchema, text: z.string().max(LIMITS.typeUnits).optional(), range: z.array(z.number().int().min(0).max(1000000)).length(2).optional(), expected: conditionSchema.optional() }, {
       kind: "action", background: true, needsWorkingApp: false,
       expected: (args) => args.expected,
+      acted: (args, observed) => observed.elements[args.element - 1],
       target: async (agentId, args, _working, planned) => {
         const state = this.requireFreshBackground(agentId, planned?.background ?? this.backgroundStates.get(agentId), args.pid, args.window_id);
         if (!state.elements[args.element - 1]) throw new Refusal("The element is not in your latest read_window");
@@ -1012,6 +1026,30 @@ export class ComputerMcp {
         for (const [agentId, state] of this.backgroundStates) if (state === target.background) this.clearBackground(agentId);
         const result = await engine.backgroundAct(target.background!, args.element, args.action, args.text, args.range);
         if (result.foregroundChanged || result.pointerChanged) throw new Error("The app accepted the action but changed foreground focus or pointer position. Stop and inspect before retrying");
+      },
+    });
+    // Keys for a background window's focused control, posted to that process only. The control must be
+    // the app's focused control in its focused window, checked again before every key.
+    register<{ pid: number; window_id: number; element: number; text?: string; keys?: string; repeat?: number }>("type_window", "Type in background window", "Type text, or press one key combination, into the focused control of a background window from your latest read_window, without bringing it forward or using global keys. The element must be the app's focused control (use act_window focus first). Keys use physical US key positions. Refused for password fields, during system prompts, and when focus moves. Command, Control and Option shortcuts always ask.", { ...windowInput, element: z.number().int().min(1).max(2000), text: z.string().min(1).max(LIMITS.typeUnits).optional(), keys: z.string().min(1).max(50).optional(), repeat: z.number().int().min(1).max(LIMITS.keyRepeat).optional() }, {
+      kind: "action", background: true, backgroundTool: "type_window", needsWorkingApp: false,
+      alwaysAsks: ({ keys }) => keys !== undefined && canBeGlobalShortcut(keys),
+      target: async (agentId, args, _working, planned) => {
+        if ((args.text === undefined) === (args.keys === undefined)) throw new Refusal("Give either text or keys");
+        if (args.repeat !== undefined && args.keys === undefined) throw new Refusal("repeat applies to keys only");
+        const state = this.requireFreshBackground(agentId, planned?.background ?? this.backgroundStates.get(agentId), args.pid, args.window_id);
+        const control = state.elements[args.element - 1];
+        if (!control) throw new Refusal("The element is not in your latest read_window");
+        if (control.secure) throw new Refusal("Password fields cannot be typed into from the background");
+        const window = await selectedWindow(args.pid, args.window_id, await this.options.settings(), agentId);
+        if (JSON.stringify(window) !== JSON.stringify(state.window)) throw new Refusal("The selected window changed; call read_window again");
+        return { apps: [window], point: null, element: null, background: state };
+      },
+      describe: (args, target) => args.text !== undefined ? `type ${shownText(args.text)} into element ${args.element} of background window ${args.window_id} of ${target.apps[0].name}` : `press ${args.keys}${(args.repeat ?? 1) > 1 ? ` x${args.repeat}` : ""} in element ${args.element} of background window ${args.window_id} of ${target.apps[0].name}`,
+      chars: (args) => args.text?.length ?? 0,
+      act: async (args, target) => {
+        for (const [agentId, state] of this.backgroundStates) if (state === target.background) this.clearBackground(agentId);
+        const result = await engine.backgroundKeys(target.background!, args.element, args.text !== undefined ? { text: args.text } : { keys: args.keys!, repeat: args.repeat ?? 1 });
+        if (result.foregroundChanged || result.pointerChanged) throw new Error("The app accepted the keys but changed foreground focus or pointer position. Stop and inspect before retrying");
       },
     });
     // Find, optionally reveal, act once, then verify, in one call. Every input (each reveal scroll and the
@@ -1115,7 +1153,7 @@ export class ComputerMcp {
       const app = front ? { bundleId: front.bundleId, name: front.name, within: front.within, pid: front.pid } : null;
       if (planned === null && working && app?.bundleId !== working.bundleId) throw new Refusal("The working app changed; take a new screenshot");
       if (planned === null && app) lease.setWorkingApp(agentId, app);
-      return { apps: app ? [app] : [], point: null, element: null };
+      return { apps: app ? [app] : [], point: null, element: null, ...(this.requireRunning(agentId) === "bypass" ? { allowSecureField: true as const } : {}) };
     };
 
     register<Record<string, never>>(
@@ -1286,7 +1324,7 @@ export class ComputerMcp {
       needsWorkingApp: true,
       target: keyboardTarget,
       describe: ({ text }) => `type ${shownText(text)}`,
-      act: ({ text }, { apps: [app] }) => engine.type(text, receiverId(app), app.pid),
+      act: ({ text }, { apps: [app], allowSecureField }) => (allowSecureField ? engine.type(text, receiverId(app), app.pid, true) : engine.type(text, receiverId(app), app.pid)),
       chars: ({ text }) => text.length,
     });
 
@@ -1301,7 +1339,7 @@ export class ComputerMcp {
         target: keyboardTarget,
         alwaysAsks: ({ keys, layout }) => canBeGlobalShortcut(keys, layout),
         describe: ({ keys, repeat = 1 }) => `press ${keys}${repeat > 1 ? ` x${repeat}` : ""}`,
-        act: ({ keys, repeat = 1, layout }, { apps: [app] }) => layout === undefined ? engine.key(keys, repeat, receiverId(app), app.pid) : engine.key(keys, repeat, receiverId(app), app.pid, layout),
+        act: ({ keys, repeat = 1, layout }, { apps: [app], allowSecureField }) => allowSecureField ? engine.key(keys, repeat, receiverId(app), app.pid, layout ?? "physical-us", true) : layout === undefined ? engine.key(keys, repeat, receiverId(app), app.pid) : engine.key(keys, repeat, receiverId(app), app.pid, layout),
       },
     );
 

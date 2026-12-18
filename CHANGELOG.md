@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.22.0] - 2026-12-18
+
+Also ships the 0.21.0 changes below, which were not released on their own.
+
+- `preview_window` returns point-sized images and accepts `ocr: true`.
+- `read_window` reports how many controls and text lines it found, and suggests `wake_web_content` or a preview with OCR when a window exposes fewer than 3 controls.
+- `act_window` names text that appeared in the window after the action, and no longer calls a control gone when the read after the action was partial.
+- `type_window` checks for system prompts every tenth key instead of every key, so long text no longer risks the script timeout; the panel shows it under its own name.
+- Typing into a password field is refused if the agent left Bypass while the action waited for approval.
+
+## [0.21.0] - 2026-12-18
+
+- New `type_window` tool: type text or press a key combination into the focused control of a background window, without bringing it forward, moving the pointer or using global keys. It is refused for password fields, during system prompts, while Escape is held, and as soon as focus moves off the observed control.
+- Holding the physical Escape key stops agent typing, key presses, pointer gestures and background actions before their next event.
+- Outside Bypass, foreground typing and key presses are refused while a password field has keyboard focus.
+- More terminals and password managers are blocked by default, and the macOS login window and authorization host join the system prompts that stop all input. Built-in blocks now match bundle ids without regard to case.
+- `act_window` adds `scroll_to_visible`, `cancel`, `pick` and `focus`, and names what changed on the control it acted on.
+- `wake_web_content` also works for Chromium-based apps that take only `AXEnhancedUserInterface`.
+
 ## [0.20.0] - 2026-12-17
 
 - Computerise sends no input while a macOS password, authentication or consent prompt is on screen, in every mode including Bypass. Keys, clicks, scrolls, drags, background actions and window changes are refused with "A macOS system prompt (...) is on screen; no input was sent", and the agent is told to ask you to answer it. Outside Bypass these prompt windows are also hidden from view.

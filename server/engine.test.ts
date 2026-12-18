@@ -77,12 +77,18 @@ function fakeMac(
         return JSON.stringify({ written: true });
       case "promptAccessibility":
         return JSON.stringify({ trusted: options.trusted ?? true });
+      case "background":
+        if (input.kind === "list") return JSON.stringify({ windows: [BACKGROUND_WINDOW] });
+        return JSON.stringify({ accepted: true, foregroundChanged: false, pointerChanged: false });
       default:
         throw new Error(`fakeMac has no answer for ${scriptName(args)}`);
     }
   };
   return { calls, run };
 }
+
+const BACKGROUND_WINDOW = { id: 7, pid: 42, instance: "42:1", name: "TextEdit", bundleId: "com.apple.TextEdit", within: [], title: "Notes", x: 316, y: 159, width: 880.5, height: 448 };
+const FIELD = { role: "AXTextArea", label: null, identifier: null, enabled: true, expanded: null, value: "", fingerprint: null, truncated: false, selection: null, frame: null, orientation: null, secure: false, writable: true, focusable: true, actions: [] };
 
 function engineOn(mac: ReturnType<typeof fakeMac>) {
   return new MacEngine({ run: mac.run, scratchDir: tempDir("computerise-engine-") });
@@ -514,5 +520,53 @@ describe.runIf(process.platform === "darwin")("the JXA scripts", () => {
     const out = join(tempDir("computerise-osa-"), `${name}.scpt`);
     await promisify(execFile)("osacompile", ["-l", "JavaScript", "-e", SCRIPTS[name], "-o", out]);
     expect(existsSync(out)).toBe(true);
+  });
+});
+
+describe("background windows", () => {
+  const state = { window: BACKGROUND_WINDOW, elements: [FIELD], cut: false, offset: 0, includeMenus: false, woke: false, wokeWith: null };
+
+  it("sends typed text to the observed control as one keys request, one event per unit", async () => {
+    const mac = fakeMac();
+    await engineOn(mac).backgroundKeys(state, 1, { text: "Hé" });
+    const input = scriptInput(mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "background")!);
+    expect(input).toMatchObject({ kind: "keys", pid: 42, windowId: 7, element: 1, expected: FIELD, events: [{ code: 0, flags: 0, unit: 72 }, { code: 0, flags: 0, unit: 233 }], promptOwners: [...SYSTEM_PROMPT_OWNERS] });
+  });
+
+  it("repeats one key combination and refuses out-of-range input before touching macOS", async () => {
+    const mac = fakeMac();
+    const engine = engineOn(mac);
+    await engine.backgroundKeys(state, 1, { keys: "cmd+a", repeat: 2 });
+    const input = scriptInput(mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "background")!);
+    expect(input.events).toEqual([{ code: 0, flags: 0x100000 }, { code: 0, flags: 0x100000 }]);
+    mac.calls.length = 0;
+    expect(() => engine.backgroundKeys(state, 2, { text: "x" })).toThrow("element");
+    expect(() => engine.backgroundKeys(state, 1, { text: "" })).toThrow("characters to type");
+    expect(() => engine.backgroundKeys(state, 1, { keys: "a", repeat: 0 })).toThrow("key repeat");
+    expect(mac.calls).toHaveLength(0);
+  });
+
+  it("captures a background window at point size and deletes both files", async () => {
+    const mac = fakeMac();
+    const shot = await engineOn(mac).backgroundCapture(BACKGROUND_WINDOW);
+    expect(shot).toEqual({ jpeg: Buffer.from("small-jpeg"), width: 881, height: 448 });
+    const capture = mac.calls.find((call) => call.file === "screencapture")!;
+    const sips = mac.calls.find((call) => call.file === "sips")!;
+    expect(capture.args.slice(0, 4)).toEqual(["-x", "-o", "-l", "7"]);
+    expect(sips.args.slice(0, 6)).toEqual(["--resampleWidth", "881", "-s", "formatOptions", "70", capture.args[capture.args.length - 1]]);
+    expect(existsSync(capture.args[capture.args.length - 1])).toBe(false);
+    expect(existsSync(sips.args[7])).toBe(false);
+  });
+});
+
+describe("password fields", () => {
+  it("lets typing and keys reach a focused password field only when asked to", async () => {
+    const mac = fakeMac();
+    const engine = engineOn(mac);
+    await engine.type("a", "com.apple.TextEdit", 42);
+    await engine.key("a", 1, "com.apple.TextEdit", 42);
+    await engine.type("a", "com.apple.TextEdit", 42, true);
+    const inputs = mac.calls.filter((call) => call.file === "osascript" && scriptName(call.args) === "keyboard").map(scriptInput);
+    expect(inputs.map((input) => input.allowSecureField)).toEqual([undefined, undefined, true]);
   });
 });

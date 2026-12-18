@@ -37,6 +37,15 @@ describe("the blocklist", () => {
     expect(blockLevel(app(null), defaults, "bypass")).toBe("no-input");
   });
 
+  it("matches built-in blocks without case and covers more terminals and password managers", () => {
+    expect(blockLevel(app("dev.warp.warp-stable"), defaults, "auto")).toBe("no-input");
+    expect(blockLevel(app("NET.KOVIDGOYAL.KITTY"), defaults, "auto")).toBe("no-input");
+    expect(blockLevel(app("org.keepassxc.keepassxc"), defaults, "ask")).toBe("no-view");
+    expect(blockLevel(app("com.apple.loginwindow"), defaults, "ask")).toBe("no-view");
+    expect(blockLevel(app("com.example.Editor"), defaults, "ask")).toBe("none");
+    expect(blockLevel(app("org.keepassxc.keepassxc"), defaults, "bypass")).toBe("none");
+  });
+
   it("hides macOS system prompt windows outside Bypass", () => {
     for (const bundleId of SYSTEM_PROMPT_OWNERS) {
       expect(blockLevel(app(bundleId), defaults, "ask")).toBe("no-view");
@@ -89,9 +98,10 @@ describe("the blocklist", () => {
     expect(blockLevel(app(null, ["com.example.outer"]), defaults)).toBe("no-input");
   });
 
-  it("matches bundle ids exactly, not by prefix or case", () => {
+  // Apple documents bundle ids as case-insensitive (CFBundleIdentifier), so built-in blocks ignore case.
+  it("matches built-in bundle ids whole, not by prefix, and without case", () => {
     expect(blockLevel(app("com.apple.Terminal.helper"), defaults)).toBe("none");
-    expect(blockLevel(app("com.apple.terminal"), defaults)).toBe("none");
+    expect(blockLevel(app("com.apple.terminal"), defaults)).toBe("no-input");
   });
 });
 
