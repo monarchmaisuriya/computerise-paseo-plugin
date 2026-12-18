@@ -5,8 +5,9 @@ import { MODE_LABELS } from "../shared/modes";
 import { modeCoverage, sameCoverage, type ModeReview, type ModeReviewController } from "./mode-coverage";
 import { ModeCoverageReview } from "./mode-review";
 
-const LABEL: Record<Mode, string> = { off: "Computer off", ask: "Computer asks", auto: "Computer auto", bypass: "Computer bypass" };
-const CHOICE = { ...MODE_LABELS, bypass: "Bypass: unrestricted apps (ignores blocks and scope)" };
+// The header shows one short word per mode; the menu shows the full names, and the review that
+// opens from each item states the chat count and the mode's consequences before anything changes.
+const LABEL: Record<Mode, string> = { off: "Computer: Off", ask: "Computer: Ask", auto: "Computer: Auto", bypass: "Computer: Bypass" };
 
 const title = (count: number) => (count === 1 ? "Computer-use mode for this workspace's chat" : `Computer-use mode for all ${count} chats in this workspace`);
 // The mode every chat in the workspace is in, or null while they differ.
@@ -75,12 +76,12 @@ export function contributeModeHeader(client: PluginClientContext) {
   };
   // Paseo focuses the first row when a menu opens, which reads like a selection, and gives plugin
   // rows no checked state; the shared mode's row carries a check icon instead.
-  const menu = (workspaceId: string, count: number, shared: Mode | null): PluginButton["behavior"] => ({
+  const menu = (workspaceId: string, shared: Mode | null): PluginButton["behavior"] => ({
     kind: "menu",
     items: modeSchema.options.map((mode) => ({
       kind: "item",
       id: mode,
-      title: count === 1 ? CHOICE[mode] : `${CHOICE[mode]} for all ${count} chats`,
+      title: MODE_LABELS[mode],
       ...(mode === shared ? { icon: "Check" } : {}),
       behavior: { kind: "popover", Content: reviewContent(workspaceId, mode) },
     })),
@@ -108,9 +109,9 @@ export function contributeModeHeader(client: PluginClientContext) {
       const shared = sharedMode(modes);
       const button: PluginButton = {
         title: title(chatIds.length),
-        label: shared === null ? "Computer mixed" : LABEL[shared],
+        label: shared === null ? "Computer: Mixed" : LABEL[shared],
         icon: "MonitorCog",
-        behavior: menu(workspaceId, chatIds.length, shared),
+        behavior: menu(workspaceId, shared),
       };
       const drawn = `${chatIds.length}:${shared ?? "mixed"}`;
       const existing = buttons.get(workspaceId);

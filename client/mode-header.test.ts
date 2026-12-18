@@ -273,7 +273,7 @@ describe("the workspace header mode button", () => {
     oldPage.resolve({ entries: [{ agent: slack }], pageInfo: { nextCursor: null } });
     await settle();
     expect(live(fake)).toHaveLength(2);
-    expect(live(fake)[0]).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer off" } });
+    expect(live(fake)[0]).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer: Off" } });
     await items(live(fake)[0])[2].behavior.onPress();
     expect(fake.modes).toEqual({ "agent-1": "ask", "agent-2": "auto", "agent-3": "off" });
   });
@@ -324,13 +324,13 @@ describe("the workspace header mode button", () => {
     await items(fake.headers[0])[3].behavior.onPress();
     await settle();
     expect(fake.modes["agent-1"]).toBe("bypass");
-    expect(fake.headers[0].updates[0]).toMatchObject({ label: "Computer bypass" });
+    expect(fake.headers[0].updates[0]).toMatchObject({ label: "Computer: Bypass" });
   });
   it("shows one chat's mode in its workspace header, with all four modes in its menu", async () => {
     const fake = await started({ "agent-1": "ask" }, [slack]);
     expect(live(fake)).toHaveLength(1);
-    expect(fake.headers[0]).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer asks", icon: "MonitorCog", behavior: { kind: "menu" } } });
-    expect(items(fake.headers[0]).map((item) => item.title)).toEqual(["Off", "Ask before actions", "Automatic", "Bypass: unrestricted apps (ignores blocks and scope)"]);
+    expect(fake.headers[0]).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer: Ask", icon: "MonitorCog", behavior: { kind: "menu" } } });
+    expect(items(fake.headers[0]).map((item) => item.title)).toEqual(["Off", "Ask before actions", "Automatic", "Bypass approvals"]);
   });
 
   // Paseo focuses the first row when a menu opens, which looks like a selection; the check shows
@@ -356,14 +356,14 @@ describe("the workspace header mode button", () => {
   it("reads mixed when a workspace's chats differ, and one pick sets every chat in that workspace only", async () => {
     const fake = await started({ "agent-1": "ask", "agent-2": "off", "agent-3": "off" }, [slack, notes, other]);
     const [ws1, ws2] = live(fake);
-    expect(ws1).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer mixed", title: "Computer-use mode for all 2 chats in this workspace" } });
-    expect(items(ws1).map((item) => item.title)).toEqual(["Off for all 2 chats", "Ask before actions for all 2 chats", "Automatic for all 2 chats", "Bypass: unrestricted apps (ignores blocks and scope) for all 2 chats"]);
+    expect(ws1).toMatchObject({ workspaceId: "ws-1", button: { label: "Computer: Mixed", title: "Computer-use mode for all 2 chats in this workspace" } });
+    expect(items(ws1).map((item) => item.title)).toEqual(["Off", "Ask before actions", "Automatic", "Bypass approvals"]);
     await items(ws1)[2].behavior.onPress();
     await settle();
     expect(fake.modes).toEqual({ "agent-1": "auto", "agent-2": "auto", "agent-3": "off" });
     expect(ws1.updates).toHaveLength(1);
     const update = ws1.updates[0] as { title: string; label: string; behavior: { items: Item[] } };
-    expect(update).toMatchObject({ title: "Computer-use mode for all 2 chats in this workspace", label: "Computer auto" });
+    expect(update).toMatchObject({ title: "Computer-use mode for all 2 chats in this workspace", label: "Computer: Auto" });
     expect(update.behavior.items.map((item) => item.icon ?? null)).toEqual([null, null, "Check", null]);
     expect(ws2.updates).toEqual([]);
   });
@@ -377,7 +377,7 @@ describe("the workspace header mode button", () => {
 
   it("leaves out chats without the computer tools, so a pick never gives them a mode", async () => {
     const fake = await started({ "agent-1": "ask" }, [slack, notes]);
-    expect(fake.headers[0].button).toMatchObject({ label: "Computer asks", title: "Computer-use mode for this workspace's chat" });
+    expect(fake.headers[0].button).toMatchObject({ label: "Computer: Ask", title: "Computer-use mode for this workspace's chat" });
     await items(fake.headers[0])[2].behavior.onPress();
     expect(fake.modes).toEqual({ "agent-1": "auto" });
   });
@@ -395,8 +395,8 @@ describe("the workspace header mode button", () => {
     await settle();
     expect(fake.headers[0].updates).toHaveLength(1);
     const update = fake.headers[0].updates[0] as { label: string; behavior: { items: Item[] } };
-    expect(update.label).toBe("Computer asks");
-    expect(update.behavior.items.map((item) => item.title)).toContain("Automatic for all 2 chats");
+    expect(update.label).toBe("Computer: Ask");
+    expect((update as unknown as { title: string }).title).toBe("Computer-use mode for all 2 chats in this workspace");
   });
 
   it("removes the button when the workspace's last chat goes", async () => {
