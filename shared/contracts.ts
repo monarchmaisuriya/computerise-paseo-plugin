@@ -19,6 +19,9 @@ export const settingsSchema = z.object({
   // Fixed, because agents keep the tool server address they were created with. 6790 and 6791 are
   // memorise's on this Mac.
   mcpPort: z.number().int().min(1024).max(65535).default(6797),
+  // click_window posts clicks to a background window through an undocumented macOS call; off until
+  // the user turns it on, in every mode including Bypass.
+  backgroundClicks: z.boolean().default(false),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

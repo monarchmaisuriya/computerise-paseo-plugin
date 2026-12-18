@@ -42,7 +42,7 @@
 | `scroll-to-visible`, `cancel`, `pick`, `focus-element` | Not offered | **gap E** |
 | Wake by `AXEnhancedUserInterface` | Wake by `AXManualAccessibility` only; Chrome reports it unsupported | **gap F** |
 | `changedFields` after an action | Full state after the action, no per-control diff | **gap G** |
-| Virtual pointer clicks to a background process | none | do not add (needs private SkyLight calls; see probe) |
+| Virtual pointer clicks to a background process | `click_window` (0.23.0), behind the Background clicks setting | added: needs `CGEventSetWindowLocation` and the `SLPSPostEventRecordTo` key-window records; see docs/2026-12-18-2301_click-window_plan.md |
 | Virtual cursor overlay window | none | do not add (a window drawn over the user's screen; no safety value) |
 | Focus recovery by activating the previous app | Refuses when focus or pointer changed | do not add (activating apps is the focus change Computerise refuses) |
 | Name-keyword blocking | Bundle id plus enclosing apps | do not add (names are easy to spoof and to collide with) |

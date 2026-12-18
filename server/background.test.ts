@@ -190,6 +190,119 @@ describe("background accessibility boundary", () => {
     });
   });
 
+  describe("clicks in a background window", () => {
+    function clicks(options: { hit?: { window: string; secure: boolean } | null; supported?: boolean; keyed?: boolean; button?: string; count?: number; point?: { x: number; y: number }; afterPair?: (pairs: number) => void } = {}) {
+      const b = boundary();
+      const posted: unknown[] = [];
+      const touched: string[] = [];
+      const keyed: unknown[] = [];
+      Object.assign(b.native, {
+        describe: () => { touched.push("describe"); return field; },
+        same: (a: string, c: string) => a === c,
+        clickCallsSupported: () => options.supported ?? true,
+        makeKeyWindow: (pid: number, windowId: number) => { keyed.push([pid, windowId, posted.length]); return options.keyed ?? true; },
+        elementAt: (pid: number, x: number, y: number) => { posted.push(["hit", pid, x, y]); return options.hit === undefined ? { window: "root", secure: false } : options.hit; },
+        postClick: (pid: number, windowId: number, screen: unknown, local: unknown, button: string, clickState: number) => { posted.push([pid, windowId, screen, local, button, clickState]); options.afterPair?.(clickState); },
+      });
+      const input = { kind: "click", pid: 42, windowId: 7, window, identity: window, point: options.point ?? { x: 10, y: 20 }, button: options.button ?? "left", count: options.count ?? 1, promptOwners: ["com.apple.SecurityAgent"] };
+      const run = () => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native: b.native, input });
+      return { run, posted, touched, keyed, native: b.native, effects: b.effects };
+    }
+
+    it("posts one click at the screen and window-local point without reading controls", () => {
+      const c = clicks();
+      expect(c.run()).toEqual({ accepted: true, foregroundChanged: false, pointerChanged: false });
+      expect(c.posted).toEqual([["hit", 42, 110, 120], [42, 7, { x: 110, y: 120 }, { x: 10, y: 20 }, "left", 1]]);
+      expect(c.touched).toEqual(["describe"]);
+    });
+
+    it("makes the window its app's key window once, after the hit test and before the first click", () => {
+      const c = clicks({ count: 2 });
+      c.run();
+      expect(c.keyed).toEqual([[42, 7, 1]]);
+    });
+
+    it("posts nothing when the app does not take the window as its key window", () => {
+      const c = clicks({ keyed: false });
+      expect(c.run).toThrow("[no-input] The app did not take the window as its key window");
+      expect(c.posted).toEqual([["hit", 42, 110, 120]]);
+    });
+
+    it("posts a double click as two clicks with click states 1 then 2", () => {
+      const c = clicks({ count: 2 });
+      c.run();
+      expect(c.posted.slice(1).map((p) => (p as unknown[])[5])).toEqual([1, 2]);
+    });
+
+    it("posts a right click with the right button", () => {
+      const c = clicks({ button: "right" });
+      c.run();
+      expect((c.posted[1] as unknown[])[4]).toBe("right");
+    });
+
+    it("posts nothing when the point lies in another window", () => {
+      const c = clicks({ hit: { window: "other-window", secure: false } });
+      expect(c.run).toThrow("[no-input] The point is not inside the observed window");
+      expect(c.posted).toHaveLength(1);
+    });
+
+    it("posts nothing when no control is found at the point", () => {
+      const c = clicks({ hit: null });
+      expect(c.run).toThrow("[no-input] The point is not inside the observed window");
+    });
+
+    it("posts nothing on a password field", () => {
+      const c = clicks({ hit: { window: "root", secure: true } });
+      expect(c.run).toThrow("[no-input] The point is on a password field");
+      expect(c.posted).toHaveLength(1);
+    });
+
+    it("posts nothing when the point is outside the window size", () => {
+      const c = clicks({ point: { x: 500, y: 20 } });
+      expect(c.run).toThrow("[no-input] The point is outside the window");
+      expect(c.posted).toEqual([]);
+    });
+
+    it("posts nothing when this macOS lacks the window-location call", () => {
+      const c = clicks({ supported: false });
+      expect(c.run).toThrow("[no-input] Background clicks are not supported on this macOS version");
+      expect(c.posted).toEqual([]);
+    });
+
+    it("posts nothing when the window changed since it was read", () => {
+      const c = clicks();
+      c.native.windows = () => [{ ...window, title: "renamed" }];
+      expect(c.run).toThrow("window changed");
+      expect(c.posted).toEqual([]);
+    });
+
+    it("posts nothing while the user is active in the app", () => {
+      const c = clicks();
+      Object.assign(c.native, { userActive: () => true });
+      expect(c.run).toThrow("user is active");
+      expect(c.posted).toEqual([]);
+    });
+
+    it("posts nothing while Escape is held or a system prompt is on screen", () => {
+      const escape = clicks();
+      Object.assign(escape.native, { escapeHeld: () => true });
+      expect(escape.run).toThrow("[no-input] You pressed Escape");
+      expect(escape.posted).toEqual([]);
+      const prompt = clicks();
+      prompt.native.promptOnScreen = () => "com.apple.SecurityAgent";
+      expect(prompt.run).toThrow("[no-input] A macOS system prompt");
+      expect(prompt.posted).toEqual([]);
+    });
+
+    it("stops a double click after the first click when Escape is pressed and counts it", () => {
+      let held = false;
+      const c = clicks({ count: 2, afterPair: () => { held = true; } });
+      Object.assign(c.native, { escapeHeld: () => held });
+      expect(c.run).toThrow("You pressed Escape; clicking stopped after 1 of 2 clicks");
+      expect(c.posted).toHaveLength(2);
+    });
+  });
+
   it("refuses secure controls", () => {
     const b = boundary();
     b.native.describe = () => ({ ...field, secure: true });

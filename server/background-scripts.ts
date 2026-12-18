@@ -70,6 +70,30 @@ function postKeysToWindow(native, input, root, target, before) {
   var after = native.status();
   return { accepted: true, foregroundChanged: before.pid !== after.pid, pointerChanged: before.x !== after.x || before.y !== after.y };
 }
+// A click for a background window goes to its process with CGEventPostToPid, carrying the window number
+// and the window-relative point (set by the undocumented CGEventSetWindowLocation); without those fields
+// macOS drops it. The point must hit a control inside the observed window that is not a password field.
+function postClickToWindow(native, input, root, window, before) {
+  var point = input.point, total = input.count || 1;
+  if (point.x < 0 || point.y < 0 || point.x >= window.width || point.y >= window.height) throw new Error('${NO_INPUT_MARKER}The point is outside the window; no input was sent');
+  if (!native.clickCallsSupported()) throw new Error('${NO_INPUT_MARKER}Background clicks are not supported on this macOS version; no input was sent');
+  var screen = { x: window.x + point.x, y: window.y + point.y };
+  var hit = native.elementAt(input.pid, screen.x, screen.y);
+  if (!hit || !hit.window || !native.same(hit.window, root)) throw new Error('${NO_INPUT_MARKER}The point is not inside the observed window; no input was sent');
+  if (hit.secure) throw new Error('${NO_INPUT_MARKER}The point is on a password field; no input was sent');
+  // Without these records the app drops clicks for any window that is not already its key window.
+  if (!native.makeKeyWindow(input.pid, input.windowId)) throw new Error('${NO_INPUT_MARKER}The app did not take the window as its key window; no input was sent');
+  for (var i = 0; i < total; i++) {
+    var progress = i === 0 ? null : 'clicking stopped after ' + i + ' of ' + total + ' clicks';
+    function refuse(text) { return new Error((progress ? '' : '${NO_INPUT_MARKER}') + text + '; ' + (progress || 'no input was sent')); }
+    if (native.escapeHeld && native.escapeHeld()) throw refuse('You pressed Escape');
+    var owner = native.promptOnScreen(input.promptOwners);
+    if (owner) throw refuse('A macOS system prompt (' + owner + ') is on screen. Ask the user to answer it');
+    native.postClick(input.pid, input.windowId, screen, point, input.button, i + 1);
+  }
+  var after = native.status();
+  return { accepted: true, foregroundChanged: before.pid !== after.pid, pointerChanged: before.x !== after.x || before.y !== after.y };
+}
 function runBackground(native, input) {
   var windows = native.windows(Boolean(input.includeOffscreen || input.kind === 'manage'));
   if (input.kind === 'list') return { windows: windows };
@@ -93,6 +117,15 @@ function runBackground(native, input) {
     if (native.userActive && native.userActive(input.pid)) throw new Error('The user is active in this app; no lifecycle input was sent');
     requireNoPrompt(native, input);
     return native.manage(roots[0], window.pid, input.operation);
+  }
+  if (input.kind === 'click') {
+    if (JSON.stringify(window) !== JSON.stringify(input.window)) throw new Error('The selected window changed; read_window again');
+    var liveWindowForClick = native.windows().filter(function (w) { return w.pid === window.pid && w.id === window.id; })[0];
+    if (!liveWindowForClick || JSON.stringify(liveWindowForClick) !== JSON.stringify(window)) throw new Error('The selected window changed before input; nothing was done');
+    var beforeClick = native.status();
+    if (native.userActive && native.userActive(input.pid)) throw new Error('The user is active in this app; read_window again after they finish');
+    requireNoPrompt(native, input);
+    return postClickToWindow(native, input, roots[0], window, beforeClick);
   }
   var includeMenus = Boolean(input.includeMenus || (input.state && input.state.includeMenus));
   var offset = input.offset || 0, limit = input.limit || 200;
@@ -197,7 +230,7 @@ function writable(element, attribute) {
 // Exact AX references survive minimization, unlike window-server bounds. Never infer a new match.
 var retainedWindowRoots = {}, retainedWindowOrder = [];
 function windowRootKey(window) { return window.pid + ':' + window.instance + ':' + window.id; }
-var wokenProcesses = {}, backgroundSource = null;
+var wokenProcesses = {}, backgroundSource = null, clickCallsBound = null;
 var backgroundNative = {
   retainedRoot: function (window) {
     var key = windowRootKey(window), ref = retainedWindowRoots[key];
@@ -255,6 +288,66 @@ var backgroundNative = {
     $.CGEventPostToPid(pid, down);
     $.CGEventPostToPid(pid, up);
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.01));
+  },
+  // CGEventSetWindowLocation and SLPSPostEventRecordTo are undocumented; they are bound on first use so a
+  // macOS without them refuses clicks instead of breaking every background script. The window point must
+  // be two doubles: JXA silently drops a struct argument.
+  clickCallsSupported: function () {
+    if (clickCallsBound === null) {
+      try {
+        $.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/SkyLight.framework').load;
+        ObjC.bindFunction('CGEventSetWindowLocation', ['void', ['void *', 'double', 'double']]);
+        ObjC.bindFunction('SLPSPostEventRecordTo', ['int', ['void *', 'void *']]);
+        ObjC.bindFunction('GetProcessForPID', ['int', ['int', 'void *']]);
+        clickCallsBound = true;
+      } catch (error) { clickCallsBound = false; }
+    }
+    return clickCallsBound;
+  },
+  // Three event records sent to the target process only: a process activation notice (0x0d) and the two
+  // key-window records (0x01, 0x02) for the window. They make the window its app's key window without
+  // activating the app or raising the window over the user's. Layout from the open-source AX Computer Use
+  // helper (ax-helper.swift); true when any record was accepted.
+  makeKeyWindow: function (pid, windowId) {
+    var psn = $.NSMutableData.dataWithLength(8);
+    if ($.GetProcessForPID(pid, psn.mutableBytes) !== 0) return false;
+    var accepted = false;
+    [0x0d, 0x01, 0x02].forEach(function (kind) {
+      var record = $.NSMutableData.dataWithLength(0xf8), one = Ref('unsigned char');
+      function put(offset, value) { one[0] = value; record.replaceBytesInRangeWithBytes({ location: offset, length: 1 }, one); }
+      put(0x04, 0xf8);
+      put(0x08, kind);
+      if (kind === 0x0d) put(0x8a, 0x01);
+      else { for (var o = 0x20; o < 0x30; o++) put(o, 0xff); put(0x3a, 0x10); }
+      for (var b = 0; b < 4; b++) put(0x3c + b, (windowId >> (8 * b)) & 0xff);
+      if ($.SLPSPostEventRecordTo(psn.mutableBytes, record.mutableBytes) === 0) accepted = true;
+    });
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.02));
+    return accepted;
+  },
+  // The control the app reports at a screen point, even when another app's window covers it there.
+  elementAt: function (pid, x, y) {
+    var app = $.AXUIElementCreateApplication(pid), ref = Ref();
+    $.AXUIElementSetMessagingTimeout(app, 1.0);
+    if ($.AXUIElementCopyElementAtPosition(app, x, y, ref) !== 0) return null;
+    var element = ObjC.castRefToObject(ref[0]);
+    return { window: axAttribute(element, 'AXWindow'), secure: axText(element, 'AXRole') === 'AXSecureTextField' || axText(element, 'AXSubrole') === 'AXSecureTextField' };
+  },
+  // One button down and up for the window: field 1 is the click count, 51 the undocumented window
+  // number, 91 and 92 the window under the pointer and the window that handles the event.
+  postClick: function (pid, windowId, screen, local, button, clickState) {
+    if (!backgroundSource) backgroundSource = $.CGEventSourceCreate(-1);
+    var right = button === 'right', types = right ? [3, 4] : [1, 2];
+    types.forEach(function (type, index) {
+      var event = $.CGEventCreateMouseEvent(backgroundSource, type, { x: screen.x, y: screen.y }, right ? 1 : 0);
+      $.CGEventSetIntegerValueField(event, 1, clickState);
+      $.CGEventSetIntegerValueField(event, 51, windowId);
+      $.CGEventSetWindowLocation(event, local.x, local.y);
+      $.CGEventSetIntegerValueField(event, 91, windowId);
+      $.CGEventSetIntegerValueField(event, 92, windowId);
+      $.CGEventPostToPid(pid, event);
+      $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(index === 0 ? 0.035 : 0.01));
+    });
   },
   // Chromium and Electron apps build their web accessibility tree only for assistive technology, which
   // sets this attribute (electronjs.org/docs/latest/tutorial/accessibility). Set only when asked, and

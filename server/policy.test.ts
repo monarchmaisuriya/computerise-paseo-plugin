@@ -128,6 +128,7 @@ describe("the settings document", () => {
       extraNoView: [],
       screenshotScope: "display",
       mcpPort: 6797,
+      backgroundClicks: false,
     });
     expect(() => computerSettings.migrate?.({}, 0)).toThrow("Cannot migrate computer settings from version 0");
   });

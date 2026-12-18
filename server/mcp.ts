@@ -26,7 +26,7 @@ import type { WorkflowStore } from "./access";
 
 // Distinctive name: Paseo preapproves this server's tools by name, so a user's own server must not share it.
 export const SERVER_NAME = "paseo-computerise";
-export const TOOL_NAMES = ["act_control", "act_window", "click", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "type_window", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
+export const TOOL_NAMES = ["act_control", "act_window", "click", "click_window", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "type_window", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
 const PATH = "/mcp";
 const MAX_REQUEST_BYTES = 64 * 1024;
 const FRONT_WAIT_MS = 1_000;
@@ -65,7 +65,7 @@ function auditFailed(error: unknown): void {
 
 export type Engine = Pick<
   MacEngine,
-  "status" | "windowAt" | "activate" | "backgroundKeys" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture" | "manageWindow"
+  "status" | "windowAt" | "activate" | "backgroundKeys" | "backgroundClick" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture" | "manageWindow"
 >;
 
 export interface ComputerMcpOptions {
@@ -133,7 +133,7 @@ type ActionSpec<A> = {
   kind: "action";
   background?: true;
   // The tool name the panel shows for a background action; act_window when unset.
-  backgroundTool?: "type_window";
+  backgroundTool?: "type_window" | "click_window";
   lifecycle?: true;
   needsWorkingApp: boolean;
   // Pointer actions the user may allow for one app for the rest of the turn. Typing, keys, and
@@ -1050,6 +1050,27 @@ export class ComputerMcp {
         for (const [agentId, state] of this.backgroundStates) if (state === target.background) this.clearBackground(agentId);
         const result = await engine.backgroundKeys(target.background!, args.element, args.text !== undefined ? { text: args.text } : { keys: args.keys!, repeat: args.repeat ?? 1 });
         if (result.foregroundChanged || result.pointerChanged) throw new Error("The app accepted the keys but changed foreground focus or pointer position. Stop and inspect before retrying");
+      },
+    });
+    // A click at a window-local point of a background window, posted to its process only. Off unless the
+    // backgroundClicks setting is on, in every mode, because it relies on an undocumented macOS call.
+    register<{ pid: number; window_id: number; x: number; y: number; button?: "left" | "right"; count?: number }>("click_window", "Click in background window", "Click a point of a background window you read with read_window or find_control in the last 120 seconds, without bringing it forward or moving the pointer. x and y are window-local points, the pixels of preview_window. count 2 double clicks (left only). Off unless 'Background clicks' is on in Computerise settings. Refused during system prompts, on password fields, when the point is not on the window, and when the window moved.", { ...windowInput, x: z.number().min(0), y: z.number().min(0), button: z.enum(["left", "right"]).optional(), count: z.number().int().min(1).max(2).optional() }, {
+      kind: "action", background: true, backgroundTool: "click_window", needsWorkingApp: false,
+      target: async (agentId, args, _working, planned) => {
+        const settings = await this.options.settings();
+        if (!settings.backgroundClicks) throw new Refusal("Background clicks are off. Turn on 'Background clicks' in Computerise settings");
+        if ((args.count ?? 1) === 2 && (args.button ?? "left") !== "left") throw new Refusal("Double click is left only");
+        const state = this.requireFreshBackground(agentId, planned?.background ?? this.backgroundStates.get(agentId), args.pid, args.window_id);
+        if (args.x >= state.window.width || args.y >= state.window.height) throw new Refusal(`The point is outside the window (${state.window.width} x ${state.window.height} points)`);
+        const window = await selectedWindow(args.pid, args.window_id, settings, agentId);
+        if (JSON.stringify(window) !== JSON.stringify(state.window)) throw new Refusal("The selected window changed; call read_window again");
+        return { apps: [window], point: null, element: null, background: state };
+      },
+      describe: (args, target) => `${(args.count ?? 1) === 2 ? "double " : ""}${(args.button ?? "left") === "right" ? "right " : ""}click at ${args.x},${args.y} in background window ${args.window_id} of ${target.apps[0].name}`,
+      act: async (args, target) => {
+        for (const [agentId, state] of this.backgroundStates) if (state === target.background) this.clearBackground(agentId);
+        const result = await engine.backgroundClick(target.background!, { x: args.x, y: args.y }, args.button ?? "left", args.count ?? 1);
+        if (result.foregroundChanged || result.pointerChanged) throw new Error("The app accepted the click but changed foreground focus or pointer position. Stop and inspect before retrying");
       },
     });
     // Find, optionally reveal, act once, then verify, in one call. Every input (each reveal scroll and the

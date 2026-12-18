@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.22.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.23.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -160,9 +160,16 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 - **`stable_samples`** (1 to 5) on `wait_window`, `verify_window` and `act_control` requires that many matching reads in a row, 250 ms apart.
 - **`wake_web_content: true`** on `read_window`, `find_control` and `act_control` turns on a Chromium or Electron app's web accessibility tree by setting `AXManualAccessibility`, as Electron documents for assistive tools. It is off by default because the app keeps the setting until it quits. Apps that never built a tree for their window (or keep their window on another desktop) may still show few controls.
 
+### Background clicks
+
+- **`click_window`** clicks a point of a background window, without bringing it forward or moving your pointer. It is off until you turn on **Background clicks** in Computerise settings, in every mode including Bypass. The agent first reads the window with `read_window` or `find_control` (a `preview_window` alone is not enough), then gives `x` and `y` as window-local points, which are the pixels of `preview_window`. `button` is `left` or `right`; `count: 2` double clicks (left only).
+- **How it works.** The click goes to the app's process only (`CGEventPostToPid`), carrying the window number and the window-relative point. Two undocumented macOS calls are used: `CGEventSetWindowLocation`, and `SLPSPostEventRecordTo`, which makes the window its app's key window without activating the app; without them macOS drops the click. If a macOS update removes either call, every click is refused and nothing is sent.
+- **Checks.** Before anything is sent: the point must be inside the window and land on a control of that window (not a covering window, not a password field), the window must not have moved or changed since the read, you must not be active in that app, no system prompt may be on screen, and Escape must not be held. Escape and prompts are checked again before the second click of a double click. After the click, the front app and pointer are checked unchanged.
+- **Limits.** Tested live on TextEdit, covered by another app's window, on macOS 26. Chromium apps (Chrome, Electron) are not tested yet. If the script host is killed between button down and button up, the app may see the button as held until the next click.
+
 ### Background typing, Escape, password fields and wider blocks
 
-- **`type_window`** types text, or presses one key combination, into the focused control of a background window, posting keys to that app's process only (`CGEventPostToPid` with a private event source). It never brings the app forward, moves the pointer, or uses global keys. Before every key it checks that the app's focused window and focused control are still the ones in your latest `read_window`, that the control is not a password field, and that Escape is not held; system prompts are checked before the first key and every tenth after it. Use `act_window` with `focus` first when the control is `[focusable]` but not focused. Command, Control and Option shortcuts always ask. Background clicks are not offered: they need private macOS calls.
+- **`type_window`** types text, or presses one key combination, into the focused control of a background window, posting keys to that app's process only (`CGEventPostToPid` with a private event source). It never brings the app forward, moves the pointer, or uses global keys. Before every key it checks that the app's focused window and focused control are still the ones in your latest `read_window`, that the control is not a password field, and that Escape is not held; system prompts are checked before the first key and every tenth after it. Use `act_window` with `focus` first when the control is `[focusable]` but not focused. Command, Control and Option shortcuts always ask. Background clicks are a separate tool, `click_window`, described below.
 - **Escape stops agent input.** Holding the physical Escape key stops typing, key presses, pointer gestures, background actions and `type_window` before their next event.
 - **Password fields.** Outside Bypass, foreground `type` and `key` are refused while the front app's focused control is a password field.
 - **More built-in blocks.** More terminals (kitty, Alacritty, WezTerm, Hyper, Prompt, Termius, Tabby, Rio, Wave, Warp Preview) and password managers (KeePassXC, Dashlane, LastPass, Enpass, NordPass, RoboForm, Keeper, Proton Pass, Strongbox, older 1Password) are blocked outside Bypass, along with the macOS login window and authorization host, which also stop all input while on screen. Built-in bundle ids now match without regard to case, as Apple documents bundle ids as case-insensitive.

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.23.0] - 2026-12-19
+
+- New `click_window` tool: click, double click or right click a point of a background window, without bringing it forward or moving the pointer. Off until **Background clicks** is turned on in settings, in every mode including Bypass, because it relies on two undocumented macOS calls (`CGEventSetWindowLocation`, `SLPSPostEventRecordTo`). The window must be read with `read_window` or `find_control` first. Refused when the point is outside the window or on another window or a password field, when the window changed, while you are active in that app, during system prompts and while Escape is held.
+- Tested live on TextEdit. Chromium apps are not tested yet. The setting stays until the live test passes on two more macOS minor releases.
+
 ## [0.22.0] - 2026-12-18
 
 Also ships the 0.21.0 changes below, which were not released on their own.
