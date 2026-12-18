@@ -59,7 +59,7 @@ describe("the native workspace permission review", () => {
     await flush();
     const tree = render(controller);
     expect(text(tree)).toContain(`Ask before actions → ${label}`);
-    expect(nodes(tree).find((node) => node.props.accessibilityLabel === `Apply ${label} to 1 chats`)).toBeDefined();
+    expect(nodes(tree).find((node) => node.props.accessibilityLabel === `Apply ${label} to 1 chat`)).toBeDefined();
     expect(controller.apply).not.toHaveBeenCalled();
   });
 
@@ -68,7 +68,7 @@ describe("the native workspace permission review", () => {
     render(controller);
     await flush();
     const tree = render(controller);
-    expect(text(tree)).toContain("0 equipped chats; 1 excluded");
+    expect(text(tree)).toContain("Changes 0 chats · 1 without computer tools left as is");
     expect(nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 0 chats")?.props.disabled).toBe(true);
     expect(controller.apply).not.toHaveBeenCalled();
   });
@@ -77,13 +77,13 @@ describe("the native workspace permission review", () => {
     render(controller);
     await flush();
     const tree = render(controller);
-    expect(text(tree)).toContain("1 equipped chats; 1 excluded");
+    expect(text(tree)).toContain("Changes 1 chat · 1 without computer tools left as is");
     expect(text(tree)).toContain("chat-a");
     expect(text(tree)).toContain("Ask before actions → Bypass approvals");
-    expect(text(tree)).toContain("Excluded: no computer tools; unchanged");
+    expect(text(tree)).toContain("No computer tools");
     expect(text(tree)).toContain("Ignores built-in app blocks");
     expect(controller.apply).not.toHaveBeenCalled();
-    nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats")?.props.onPress?.();
+    nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chat")?.props.onPress?.();
     await flush();
     expect(controller.apply).toHaveBeenCalledExactlyOnceWith(snapshot);
     expect(text(render(controller))).toContain("Acknowledged");
@@ -96,8 +96,8 @@ describe("the native workspace permission review", () => {
     const tree = render(controller, true);
     expect(tree.props.style).toMatchObject({ height: 440, flexShrink: 1, minHeight: 0, width: "100%", maxWidth: "100%" });
     expect(nodes(tree).find((node) => node.type === "ScrollView")?.props.style).toEqual({ flex: 1, minHeight: 0 });
-    expect(nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats")?.props.disabled).toBe(false);
-    expect(nodes(tree).some((node) => style(node)?.padding === 14)).toBe(true);
+    expect(nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chat")?.props.disabled).toBe(false);
+    expect(nodes(tree).some((node) => style(node)?.paddingHorizontal === 14)).toBe(true);
   });
 
   it("bounds the desktop review independently of the host canvas", async () => {
@@ -105,7 +105,7 @@ describe("the native workspace permission review", () => {
     render(controller);
     await flush();
     const tree = render(controller);
-    expect(tree.props.style).toMatchObject({ width: 420, maxWidth: "100%", height: 440, maxHeight: "100%", alignSelf: "center", overflow: "hidden" });
+    expect(tree.props.style).toMatchObject({ width: 400, maxWidth: "100%", height: 440, maxHeight: "100%", alignSelf: "center", overflow: "hidden" });
   });
 
   it("gives confirmation the only accent fill and keeps secondary actions together", async () => {
@@ -113,20 +113,22 @@ describe("the native workspace permission review", () => {
     render(controller);
     await flush();
     const tree = render(controller);
-    expect(style(nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats"))?.backgroundColor).toBe("green");
+    expect(style(nodes(tree).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chat"))?.backgroundColor).toBe("green");
     expect(nodes(tree).filter((node) => style(node)?.backgroundColor === "green")).toHaveLength(1);
-    expect(nodes(tree).find((node) => style(node)?.justifyContent === "space-between")?.props.children).toHaveLength(2);
-    expect(nodes(tree).find((node) => style(node)?.justifyContent === "space-between")?.props.style).toMatchObject({ flexDirection: "row", flexWrap: "wrap" });
+    const footer = nodes(tree).find((node) => style(node)?.justifyContent === "space-between");
+    expect(footer?.props.children).toHaveLength(2);
+    expect(text(footer)).toBe("CloseRefreshApply to 1 chat");
+    expect(footer?.props.style).toMatchObject({ flexDirection: "row", flexWrap: "wrap" });
   });
 
   it("keeps the displayed confirmation disabled and announces busy while applying", async () => {
     const controller = { preview: async () => snapshot, apply: vi.fn(() => new Promise<string>(() => {})) };
     render(controller);
     await flush();
-    nodes(render(controller)).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats")?.props.onPress?.();
+    nodes(render(controller)).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chat")?.props.onPress?.();
     const pending = render(controller);
-    expect(nodes(pending).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats")?.props.accessibilityState).toEqual({ disabled: true, busy: true });
-    expect(nodes(pending).find((node) => node.props.accessibilityLabel === "Refresh review")?.props.disabled).toBe(true);
+    expect(nodes(pending).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chat")?.props.accessibilityState).toEqual({ disabled: true, busy: true });
+    expect(nodes(pending).find((node) => node.props.accessibilityLabel === "Refresh")?.props.disabled).toBe(true);
     expect(nodes(pending).find((node) => node.props.accessibilityLabel === "Close")?.props.disabled).toBe(false);
   });
 
@@ -134,13 +136,13 @@ describe("the native workspace permission review", () => {
     const controller = { preview: vi.fn(async () => snapshot), apply: vi.fn(async () => { throw new Error("Modes changed; refresh and review again"); }) };
     render(controller);
     await flush();
-    nodes(render(controller)).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chats")?.props.onPress?.();
+    nodes(render(controller)).find((node) => node.props.accessibilityLabel === "Apply Bypass approvals to 1 chat")?.props.onPress?.();
     await flush();
     const refused = render(controller);
     expect(text(refused)).toContain("Modes changed; refresh and review again");
     expect(nodes(refused).find((node) => node.props.accessibilityLabel?.startsWith("Apply "))).toBeUndefined();
     expect(controller.preview).toHaveBeenCalledOnce();
-    nodes(refused).find((node) => node.props.accessibilityLabel === "Refresh review")?.props.onPress?.();
+    nodes(refused).find((node) => node.props.accessibilityLabel === "Refresh")?.props.onPress?.();
     await flush();
     expect(controller.preview).toHaveBeenCalledTimes(2);
     expect(text(render(controller))).toContain("Ask before actions → Bypass approvals");

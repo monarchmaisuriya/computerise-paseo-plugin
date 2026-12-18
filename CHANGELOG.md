@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.0] - 2026-12-19
+
+- Cleaner computer-mode header. The button reads `Computer: Off`, `Ask`, `Auto`, `Bypass` or `Mixed`, and the menu lists the four mode names without a chat count.
+- The review that opens from a mode is simpler: the mode as its heading, how many chats change, the mode's description (Bypass marked with a warning bar), one line per chat with its current and new mode, and one row of actions: Close, Refresh and Apply. Nothing was removed: chats without computer tools, chat ids, stale-review protection and error messages all remain.
+
 ## [0.23.0] - 2026-12-19
 
 - New `click_window` tool: click, double click or right click a point of a background window, without bringing it forward or moving the pointer. Off until **Background clicks** is turned on in settings, in every mode including Bypass, because it relies on two undocumented macOS calls (`CGEventSetWindowLocation`, `SLPSPostEventRecordTo`). The window must be read with `read_window` or `find_control` first. Refused when the point is outside the window or on another window or a password field, when the window changed, while you are active in that app, during system prompts and while Escape is held.
