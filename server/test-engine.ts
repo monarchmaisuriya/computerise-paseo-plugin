@@ -40,6 +40,7 @@ export function fakeEngine() {
     backgroundRead: async (window): Promise<BackgroundState> => ({ window, elements: screen.elements.map((element) => ({ ...element, identifier: null, enabled: true, expanded: null, fingerprint: null, truncated: false, selection: null, orientation: null, secure: false, writable: true, focusable: true, actions: ["AXPress"] })), cut: false, offset: 0, includeMenus: false, woke: false, wokeWith: null }),
     backgroundAct: async (...args) => { calls.push({ method: "backgroundAct", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
     backgroundClick: async (...args) => { calls.push({ method: "backgroundClick", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
+    backgroundGesture: async (...args) => { calls.push({ method: "backgroundGesture", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
     backgroundKeys: async (...args) => { calls.push({ method: "backgroundKeys", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
     backgroundCapture: async () => ({ jpeg: Buffer.from("jpeg"), width: 300, height: 400 }),
     humanActivity: async () => ({ pid: 99, idleSeconds: 10 }),

@@ -22,6 +22,9 @@ export const settingsSchema = z.object({
   // click_window posts clicks to a background window through an undocumented macOS call; off until
   // the user turns it on, in every mode including Bypass.
   backgroundClicks: z.boolean().default(false),
+  // scroll_window, hover_window and drag_window post pointer events to a background window through the
+  // same undocumented macOS calls; off until the user turns it on, in every mode including Bypass.
+  backgroundGestures: z.boolean().default(false),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

@@ -9,7 +9,7 @@ import { MODE_DESCRIPTIONS } from "../shared/modes";
 import { type Approvals, type ApprovalScopes, singleApp } from "./approvals";
 import type { AuditLog } from "./audit";
 import { center, describeChange, describeElement, type ElementTables, type ExpectedElement, matchLive, pickElement } from "./elements";
-import { activeDisplays, type Capture, LIMITS, NoInputError, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot } from "./engine";
+import { activeDisplays, type Capture, LIMITS, NoInputError, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot, type BackgroundGesture } from "./engine";
 import { layoutKey, selectDisplay } from "./displays";
 import { canBeGlobalShortcut } from "./keys";
 import { type AppRef, blockLevel, type ControlStore, type Failsafe, type Lease, LeaseHeldError, MODE_RANK, type RateLimiter } from "./policy";
@@ -26,7 +26,7 @@ import type { WorkflowStore } from "./access";
 
 // Distinctive name: Paseo preapproves this server's tools by name, so a user's own server must not share it.
 export const SERVER_NAME = "paseo-computerise";
-export const TOOL_NAMES = ["act_control", "act_window", "click", "click_window", "control_queue", "cursor_position", "drag", "find_control", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "status", "type", "type_window", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
+export const TOOL_NAMES = ["act_control", "act_window", "click", "click_window", "control_queue", "cursor_position", "drag", "drag_window", "find_control", "hover_window", "key", "list_recipes", "list_windows", "manage_window", "move", "open_app", "preview_recipe", "preview_window", "read_text_range", "read_window", "run_recipe", "screenshot", "scroll", "scroll_window", "status", "type", "type_window", "ui_snapshot", "verify_window", "wait", "wait_window", "zoom"] as const;
 const PATH = "/mcp";
 const MAX_REQUEST_BYTES = 64 * 1024;
 const FRONT_WAIT_MS = 1_000;
@@ -65,7 +65,7 @@ function auditFailed(error: unknown): void {
 
 export type Engine = Pick<
   MacEngine,
-  "status" | "windowAt" | "activate" | "backgroundKeys" | "backgroundClick" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture" | "manageWindow"
+  "status" | "windowAt" | "activate" | "backgroundKeys" | "backgroundClick" | "backgroundGesture" | "resolveApp" | "openApp" | "click" | "move" | "drag" | "scroll" | "type" | "key" | "screenshot" | "zoom" | "onScreenWindows" | "uiSnapshot" | "screenRecording" | "interrupt" | "openPrivacySettings" | "promptAccessibility" | "checkScreenRecording" | "backgroundWindows" | "offscreenApps" | "backgroundRead" | "backgroundAct" | "backgroundCapture" | "humanActivity" | "backgroundText" | "recognizeCapture" | "manageWindow"
 >;
 
 export interface ComputerMcpOptions {
@@ -133,7 +133,7 @@ type ActionSpec<A> = {
   kind: "action";
   background?: true;
   // The tool name the panel shows for a background action; act_window when unset.
-  backgroundTool?: "type_window" | "click_window";
+  backgroundTool?: "type_window" | "click_window" | "scroll_window" | "hover_window" | "drag_window";
   lifecycle?: true;
   needsWorkingApp: boolean;
   // Pointer actions the user may allow for one app for the rest of the turn. Typing, keys, and
@@ -1072,6 +1072,43 @@ export class ComputerMcp {
         const result = await engine.backgroundClick(target.background!, { x: args.x, y: args.y }, args.button ?? "left", args.count ?? 1);
         if (result.foregroundChanged || result.pointerChanged) throw new Error("The app accepted the click but changed foreground focus or pointer position. Stop and inspect before retrying");
       },
+    });
+    // Wheel, hover and drag gestures at window-local points of a background window, posted to its process
+    // only. Off unless the backgroundGestures setting is on, in every mode, because they rely on the same
+    // undocumented macOS calls as click_window.
+    const localPoint = z.array(z.number().min(0)).length(2);
+    const gestureTarget = async (agentId: string, args: { pid: number; window_id: number }, points: number[][], planned: Target | null): Promise<Target> => {
+      const settings = await this.options.settings();
+      if (!settings.backgroundGestures) throw new Refusal("Background gestures are off. Turn on 'Background gestures' in Computerise settings");
+      const state = this.requireFreshBackground(agentId, planned?.background ?? this.backgroundStates.get(agentId), args.pid, args.window_id);
+      for (const [x, y] of points) if (x >= state.window.width || y >= state.window.height) throw new Refusal(`The point is outside the window (${state.window.width} x ${state.window.height} points)`);
+      const window = await selectedWindow(args.pid, args.window_id, settings, agentId);
+      if (JSON.stringify(window) !== JSON.stringify(state.window)) throw new Refusal("The selected window changed; call read_window again");
+      return { apps: [window], point: null, element: null, background: state };
+    };
+    const gesture = async (target: Target, input: BackgroundGesture) => {
+      for (const [agentId, state] of this.backgroundStates) if (state === target.background) this.clearBackground(agentId);
+      const result = await engine.backgroundGesture(target.background!, input);
+      if (result.foregroundChanged || result.pointerChanged) throw new Error("The app accepted the gesture but changed foreground focus or pointer position. Stop and inspect before retrying");
+    };
+    const gestureRefusals = "Off unless 'Background gestures' is on in Computerise settings. Refused during system prompts, on password fields, when a point is not on the window, and when the window moved.";
+    register<{ pid: number; window_id: number; x: number; y: number; direction: ScrollDirection; amount?: number }>("scroll_window", "Scroll in background window", `Scroll by lines at a point of a background window you read with read_window or find_control in the last 120 seconds, without bringing it forward or moving the pointer. Use it where act_window has no scroll action. x and y are window-local points, the pixels of preview_window. ${gestureRefusals}`, { ...windowInput, x: z.number().min(0), y: z.number().min(0), direction: z.enum(["up", "down", "left", "right"]), amount: z.number().int().min(1).max(LIMITS.scrollAmount).optional() }, {
+      kind: "action", background: true, backgroundTool: "scroll_window", needsWorkingApp: false,
+      target: (agentId, args, _working, planned) => gestureTarget(agentId, args, [[args.x, args.y]], planned),
+      describe: (args, target) => `scroll ${args.direction} ${args.amount ?? 3} at ${args.x},${args.y} in background window ${args.window_id} of ${target.apps[0].name}`,
+      act: (args, target) => gesture(target, { type: "scroll", point: { x: args.x, y: args.y }, direction: args.direction, amount: args.amount ?? 3 }),
+    });
+    register<{ pid: number; window_id: number; x: number; y: number }>("hover_window", "Hover in background window", `Move a virtual pointer to a point of a background window you read with read_window or find_control in the last 120 seconds, for hover menus and tooltips, without moving your pointer. x and y are window-local points, the pixels of preview_window. ${gestureRefusals}`, { ...windowInput, x: z.number().min(0), y: z.number().min(0) }, {
+      kind: "action", background: true, backgroundTool: "hover_window", needsWorkingApp: false,
+      target: (agentId, args, _working, planned) => gestureTarget(agentId, args, [[args.x, args.y]], planned),
+      describe: (args, target) => `hover at ${args.x},${args.y} in background window ${args.window_id} of ${target.apps[0].name}`,
+      act: (args, target) => gesture(target, { type: "hover", point: { x: args.x, y: args.y } }),
+    });
+    register<{ pid: number; window_id: number; from: number[]; to: number[] }>("drag_window", "Drag in background window", `Drag with the left button from one point to another inside one background window you read with read_window or find_control in the last 120 seconds, without moving your pointer. Points are window-local, the pixels of preview_window. If stopped midway, the button is released. ${gestureRefusals}`, { ...windowInput, from: localPoint, to: localPoint }, {
+      kind: "action", background: true, backgroundTool: "drag_window", needsWorkingApp: false,
+      target: (agentId, args, _working, planned) => gestureTarget(agentId, args, [args.from, args.to], planned),
+      describe: (args, target) => `drag from ${args.from[0]},${args.from[1]} to ${args.to[0]},${args.to[1]} in background window ${args.window_id} of ${target.apps[0].name}`,
+      act: (args, target) => gesture(target, { type: "drag", from: { x: args.from[0], y: args.from[1] }, to: { x: args.to[0], y: args.to[1] } }),
     });
     // Find, optionally reveal, act once, then verify, in one call. Every input (each reveal scroll and the
     // final action) goes through act_window's full pipeline, so each asks in Ask mode, is rate limited

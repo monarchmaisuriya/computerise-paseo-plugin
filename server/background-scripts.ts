@@ -94,6 +94,62 @@ function postClickToWindow(native, input, root, window, before) {
   var after = native.status();
   return { accepted: true, foregroundChanged: before.pid !== after.pid, pointerChanged: before.x !== after.x || before.y !== after.y };
 }
+// A wheel, hover or drag gesture at window-local points of the observed window, posted to its process
+// only. Every point must land on that window and not on a password field. A drag that stops after its
+// button-down always posts the button-up.
+var DRAG_STEPS = 10;
+function postGestureToWindow(native, input, root, window, before) {
+  var g = input.gesture, points = g.type === 'drag' ? [g.from, g.to] : [g.point];
+  points.forEach(function (point) {
+    if (point.x < 0 || point.y < 0 || point.x >= window.width || point.y >= window.height) throw new Error('${NO_INPUT_MARKER}The point is outside the window; no input was sent');
+  });
+  if (!native.clickCallsSupported()) throw new Error('${NO_INPUT_MARKER}Background gestures are not supported on this macOS version; no input was sent');
+  function screenOf(point) { return { x: window.x + point.x, y: window.y + point.y }; }
+  points.forEach(function (point) {
+    var screen = screenOf(point), hit = native.elementAt(input.pid, screen.x, screen.y);
+    if (!hit || !hit.window || !native.same(hit.window, root)) throw new Error('${NO_INPUT_MARKER}The point is not inside the observed window; no input was sent');
+    if (hit.secure) throw new Error('${NO_INPUT_MARKER}The point is on a password field; no input was sent');
+  });
+  // Listing every on-screen window is the slowest check, so prompts are checked before the first event
+  // and every fifth after it; Escape is checked before every event.
+  var events = 0;
+  function stopReason() {
+    if (native.escapeHeld && native.escapeHeld()) return 'You pressed Escape';
+    var owner = events++ % 5 === 0 ? native.promptOnScreen(input.promptOwners) : null;
+    return owner ? 'A macOS system prompt (' + owner + ') is on screen. Ask the user to answer it' : null;
+  }
+  function refuse(text, progress) { return new Error((progress ? '' : '${NO_INPUT_MARKER}') + text + '; ' + (progress || 'no input was sent')); }
+  if (g.type === 'scroll') {
+    for (var t = 0; t < g.ticks; t++) {
+      var scrollStop = stopReason();
+      if (scrollStop) throw refuse(scrollStop, t === 0 ? null : 'scrolling stopped after ' + t + ' of ' + g.ticks + ' steps');
+      native.postScroll(input.pid, input.windowId, screenOf(g.point), g.point, g.dy, g.dx);
+    }
+  } else if (g.type === 'hover') {
+    var hoverStop = stopReason();
+    if (hoverStop) throw refuse(hoverStop, null);
+    native.postMouse(input.pid, input.windowId, 5, screenOf(g.point), g.point, 0);
+  } else {
+    var downStop = stopReason();
+    if (downStop) throw refuse(downStop, null);
+    // Button events are dropped for a window that is not its app's key window, as for clicks.
+    if (!native.makeKeyWindow(input.pid, input.windowId)) throw new Error('${NO_INPUT_MARKER}The app did not take the window as its key window; no input was sent');
+    native.postMouse(input.pid, input.windowId, 1, screenOf(g.from), g.from, 1);
+    var last = g.from;
+    for (var s = 1; s <= DRAG_STEPS; s++) {
+      var dragStop = stopReason();
+      if (dragStop) {
+        native.postMouse(input.pid, input.windowId, 2, screenOf(last), last, 1);
+        throw refuse(dragStop, 'dragging stopped after ' + (s - 1) + ' of ' + DRAG_STEPS + ' steps and the button was released');
+      }
+      last = { x: g.from.x + (g.to.x - g.from.x) * s / DRAG_STEPS, y: g.from.y + (g.to.y - g.from.y) * s / DRAG_STEPS };
+      native.postMouse(input.pid, input.windowId, 6, screenOf(last), last, 1);
+    }
+    native.postMouse(input.pid, input.windowId, 2, screenOf(g.to), g.to, 1);
+  }
+  var after = native.status();
+  return { accepted: true, foregroundChanged: before.pid !== after.pid, pointerChanged: before.x !== after.x || before.y !== after.y };
+}
 function runBackground(native, input) {
   var windows = native.windows(Boolean(input.includeOffscreen || input.kind === 'manage'));
   if (input.kind === 'list') return { windows: windows };
@@ -118,14 +174,14 @@ function runBackground(native, input) {
     requireNoPrompt(native, input);
     return native.manage(roots[0], window.pid, input.operation);
   }
-  if (input.kind === 'click') {
+  if (input.kind === 'click' || input.kind === 'gesture') {
     if (JSON.stringify(window) !== JSON.stringify(input.window)) throw new Error('The selected window changed; read_window again');
     var liveWindowForClick = native.windows().filter(function (w) { return w.pid === window.pid && w.id === window.id; })[0];
     if (!liveWindowForClick || JSON.stringify(liveWindowForClick) !== JSON.stringify(window)) throw new Error('The selected window changed before input; nothing was done');
     var beforeClick = native.status();
     if (native.userActive && native.userActive(input.pid)) throw new Error('The user is active in this app; read_window again after they finish');
     requireNoPrompt(native, input);
-    return postClickToWindow(native, input, roots[0], window, beforeClick);
+    return input.kind === 'click' ? postClickToWindow(native, input, roots[0], window, beforeClick) : postGestureToWindow(native, input, roots[0], window, beforeClick);
   }
   var includeMenus = Boolean(input.includeMenus || (input.state && input.state.includeMenus));
   var offset = input.offset || 0, limit = input.limit || 200;
@@ -333,21 +389,39 @@ var backgroundNative = {
     var element = ObjC.castRefToObject(ref[0]);
     return { window: axAttribute(element, 'AXWindow'), secure: axText(element, 'AXRole') === 'AXSecureTextField' || axText(element, 'AXSubrole') === 'AXSecureTextField' };
   },
-  // One button down and up for the window: field 1 is the click count, 51 the undocumented window
-  // number, 91 and 92 the window under the pointer and the window that handles the event.
+  // One button down and up for the window; field 1 is the click count.
   postClick: function (pid, windowId, screen, local, button, clickState) {
-    if (!backgroundSource) backgroundSource = $.CGEventSourceCreate(-1);
     var right = button === 'right', types = right ? [3, 4] : [1, 2];
     types.forEach(function (type, index) {
-      var event = $.CGEventCreateMouseEvent(backgroundSource, type, { x: screen.x, y: screen.y }, right ? 1 : 0);
-      $.CGEventSetIntegerValueField(event, 1, clickState);
-      $.CGEventSetIntegerValueField(event, 51, windowId);
-      $.CGEventSetWindowLocation(event, local.x, local.y);
-      $.CGEventSetIntegerValueField(event, 91, windowId);
-      $.CGEventSetIntegerValueField(event, 92, windowId);
-      $.CGEventPostToPid(pid, event);
-      $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(index === 0 ? 0.035 : 0.01));
+      backgroundNative.postMouse(pid, windowId, type, screen, local, clickState, index === 0 ? 0.035 : 0.01);
     });
+  },
+  // One mouse event of the given CoreGraphics type for the window (5 moved, 1/2 left down/up, 3/4 right
+  // down/up, 6 left dragged), posted to its process only.
+  postMouse: function (pid, windowId, type, screen, local, clickState, pause) {
+    if (!backgroundSource) backgroundSource = $.CGEventSourceCreate(-1);
+    var event = $.CGEventCreateMouseEvent(backgroundSource, type, { x: screen.x, y: screen.y }, type === 3 || type === 4 ? 1 : 0);
+    $.CGEventSetIntegerValueField(event, 1, clickState);
+    backgroundNative.addWindowFields(event, windowId, local);
+    $.CGEventPostToPid(pid, event);
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(pause === undefined ? 0.015 : pause));
+  },
+  // One line-unit wheel step for the window, posted to its process only.
+  postScroll: function (pid, windowId, screen, local, dy, dx) {
+    if (!backgroundSource) backgroundSource = $.CGEventSourceCreate(-1);
+    var event = $.CGEventCreateScrollWheelEvent2(backgroundSource, 1, 2, dy, dx, 0);
+    $.CGEventSetLocation(event, { x: screen.x, y: screen.y });
+    backgroundNative.addWindowFields(event, windowId, local);
+    $.CGEventPostToPid(pid, event);
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.02));
+  },
+  // Field 51 is the undocumented window number, 91 and 92 the window under the pointer and the window
+  // that handles the event.
+  addWindowFields: function (event, windowId, local) {
+    $.CGEventSetIntegerValueField(event, 51, windowId);
+    $.CGEventSetWindowLocation(event, local.x, local.y);
+    $.CGEventSetIntegerValueField(event, 91, windowId);
+    $.CGEventSetIntegerValueField(event, 92, windowId);
   },
   // Chromium and Electron apps build their web accessibility tree only for assistive technology, which
   // sets this attribute (electronjs.org/docs/latest/tutorial/accessibility). Set only when asked, and

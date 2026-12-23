@@ -28,6 +28,7 @@ const SNAPSHOT_BUDGET_MS = 5_000;
 const SCRIPT_TIMEOUT_MS = 10_000;
 const CAPTURE_TIMEOUT_MS = 10_000;
 const MS_PER_TYPED_UNIT = 30;
+const MS_PER_GESTURE_STEP = 150;
 const MS_PER_KEY_PRESS = 100;
 // The read-back cursor position may differ from the target by rounding.
 const POINTER_TOLERANCE = 1;
@@ -43,6 +44,10 @@ export const runFile: RunFile = async (file, args, timeoutMs) => {
 export type Point = { x: number; y: number };
 export type MouseButton = "left" | "right" | "middle";
 export type ScrollDirection = "up" | "down" | "left" | "right";
+export type BackgroundGesture =
+  | { type: "scroll"; point: Point; direction: ScrollDirection; amount: number }
+  | { type: "hover"; point: Point }
+  | { type: "drag"; from: Point; to: Point };
 export type Region = readonly [x0: number, y0: number, x1: number, y1: number];
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Capture = { jpeg: Buffer; width: number; height: number };
@@ -261,6 +266,15 @@ export class MacEngine {
   backgroundClick(state: BackgroundState, point: { x: number; y: number }, button: "left" | "right", count: number) {
     requireIntIn("click count", count, 1, 2);
     return this.script("background", { kind: "click", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, point, button, count, promptOwners }, backgroundResultSchema);
+  }
+  // A wheel, hover or drag gesture at window-local points of the observed window, posted to its process only.
+  backgroundGesture(state: BackgroundState, gesture: BackgroundGesture) {
+    let payload: Record<string, unknown>;
+    if (gesture.type === "scroll") {
+      requireIntIn("scroll amount", gesture.amount, 1, LIMITS.scrollAmount);
+      payload = { type: "scroll", point: gesture.point, ...SCROLL_TICK[gesture.direction], ticks: gesture.amount };
+    } else payload = gesture;
+    return this.script("background", { kind: "gesture", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, gesture: payload, promptOwners }, backgroundResultSchema, SCRIPT_TIMEOUT_MS + (gesture.type === "scroll" ? gesture.amount : 12) * MS_PER_GESTURE_STEP);
   }
   backgroundText(state: BackgroundState, element: number, range: number[]): Promise<{ text: string; fingerprint: string | null }> {
     requireIntIn("element", element, 1, state.elements.length);

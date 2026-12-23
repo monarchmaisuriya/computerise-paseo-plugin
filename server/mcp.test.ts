@@ -38,6 +38,9 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   act_window: { pid: 42, window_id: 7, element: 1, action: "press" },
   type_window: { pid: 42, window_id: 7, element: 1, text: "hello" },
   click_window: { pid: 42, window_id: 7, x: 10, y: 20 },
+  scroll_window: { pid: 42, window_id: 7, x: 10, y: 20, direction: "down" },
+  hover_window: { pid: 42, window_id: 7, x: 10, y: 20 },
+  drag_window: { pid: 42, window_id: 7, from: [10, 20], to: [50, 60] },
   act_control: { pid: 42, window_id: 7, selector: { role: "AXTextArea" }, action: "press", expected: { selector: { role: "AXTextArea" }, state: "exists" } },
   screenshot: {},
   zoom: { region: [0, 0, 100, 100] },
@@ -717,6 +720,75 @@ describe("the computer MCP endpoint", () => {
         await call(client, "read_window");
         await call(client, "click_window");
         expect(panel.snapshot().recent.some((entry) => entry.tool === "click_window" && String(entry.outcome).includes("click"))).toBe(true);
+      });
+    });
+
+    describe("scroll_window, hover_window and drag_window", () => {
+      const gesturesOn = () => { currentSettings = settingsSchema.parse({ backgroundGestures: true }); };
+      const sent = () => mac.calls.filter((entry) => entry.method === "backgroundGesture");
+
+      it("refuses all three in every mode while Background gestures is off, even with Background clicks on", async () => {
+        currentSettings = settingsSchema.parse({ backgroundClicks: true });
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        for (const tool of ["scroll_window", "hover_window", "drag_window"]) {
+          expect(await call(client, tool)).toMatchObject({ isError: true, text: expect.stringContaining("Background gestures are off"), outcome: { input: "not_sent" } });
+        }
+        expect(sent()).toEqual([]);
+      });
+
+      it("sends each gesture for the observed window and reports it sent", async () => {
+        gesturesOn();
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        expect(await call(client, "scroll_window", { pid: 42, window_id: 7, x: 10, y: 20, direction: "up", amount: 5 })).toMatchObject({ isError: false, outcome: { input: "sent" } });
+        await call(client, "read_window");
+        await call(client, "hover_window");
+        await call(client, "read_window");
+        await call(client, "drag_window");
+        expect(sent().map((entry) => entry.args[1])).toEqual([
+          { type: "scroll", point: { x: 10, y: 20 }, direction: "up", amount: 5 },
+          { type: "hover", point: { x: 10, y: 20 } },
+          { type: "drag", from: { x: 10, y: 20 }, to: { x: 50, y: 60 } },
+        ]);
+      });
+
+      it("scrolls 3 lines when no amount is given", async () => {
+        gesturesOn();
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        await call(client, "scroll_window");
+        expect(sent()[0].args[1]).toMatchObject({ direction: "down", amount: 3 });
+      });
+
+      it("refuses without read_window and when a point is outside the window", async () => {
+        gesturesOn();
+        const client = await agent("agent-x", "bypass");
+        expect(await call(client, "scroll_window")).toMatchObject({ isError: true, text: expect.stringContaining("Call read_window") });
+        await call(client, "read_window");
+        expect(await call(client, "drag_window", { pid: 42, window_id: 7, from: [10, 20], to: [10, 100000] })).toMatchObject({ isError: true, text: expect.stringContaining("outside the window") });
+        expect(await call(client, "drag_window", { pid: 42, window_id: 7, from: [10], to: [10, 20] })).toMatchObject({ isError: true });
+        expect(sent()).toEqual([]);
+      });
+
+      it("asks in Ask mode with a description of the drag, and posts nothing when denied", async () => {
+        gesturesOn();
+        const client = await agent("agent-x", "ask");
+        await call(client, "read_window");
+        const pending = call(client, "drag_window");
+        const { row } = await nextRow(1);
+        expect(row.action).toContain("drag from 10,20 to 50,60 in background window 7");
+        approvals.answer(row.requestId, "agent-x", false);
+        expect(await pending).toMatchObject({ isError: true, outcome: { input: "not_sent" } });
+        expect(sent()).toEqual([]);
+      });
+
+      it("shows each gesture under its own name in the panel", async () => {
+        gesturesOn();
+        const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        await call(client, "scroll_window");
+        expect(panel.snapshot().recent.some((entry) => entry.tool === "scroll_window" && String(entry.outcome).includes("scroll down 3"))).toBe(true);
       });
     });
 

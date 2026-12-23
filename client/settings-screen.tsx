@@ -77,6 +77,17 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
           />
         </SettingsCard>
       </SettingsSection>
+      <SettingsSection title="Background gestures">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Let agents scroll, hover and drag in background windows"
+            hint="scroll_window, hover_window and drag_window act in a window you are not using, without moving your pointer or changing the front app. They rely on the same undocumented macOS calls as background clicks; off refuses them, in every mode including Bypass."
+            value={settings.values.backgroundGestures}
+            disabled={settings.saving || hasDraft}
+            onValueChange={(on) => save({ ...settings.values, backgroundGestures: on })}
+          />
+        </SettingsCard>
+      </SettingsSection>
       <SettingsSection title="Blocked apps" info="These built-in and additional app blocks apply outside Bypass. Bypass ignores input blocks, hidden-app rules and app/window restrictions, including terminals, system and credential apps. Saved rules resume when Bypass ends. Stop, pause and the refusal to send input while a macOS password or consent prompt is on screen remain enforced. Password-field values stay redacted, but screenshots may show sensitive visible content.">
         <SettingsCard>
           <SettingsInput label="Extra apps with input blocked" hint="Bundle IDs separated by commas or new lines." initialValue={settings.values.extraNoInput.join("\n")} disabled={settings.saving} onChangeText={setNoInput} />
