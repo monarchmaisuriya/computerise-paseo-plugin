@@ -544,6 +544,24 @@ describe("background windows", () => {
     expect(mac.calls).toHaveLength(0);
   });
 
+  it("sends a scroll as wheel steps for its direction and refuses an out-of-range amount before touching macOS", async () => {
+    const mac = fakeMac();
+    const engine = engineOn(mac);
+    await engine.backgroundGesture(state, { type: "scroll", point: { x: 10, y: 20 }, direction: "down", amount: 4 });
+    const input = scriptInput(mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "background")!);
+    expect(input).toMatchObject({ kind: "gesture", pid: 42, windowId: 7, window: BACKGROUND_WINDOW, gesture: { type: "scroll", point: { x: 10, y: 20 }, dy: -1, dx: 0, ticks: 4 }, promptOwners: [...SYSTEM_PROMPT_OWNERS] });
+    mac.calls.length = 0;
+    expect(() => engine.backgroundGesture(state, { type: "scroll", point: { x: 10, y: 20 }, direction: "up", amount: 21 })).toThrow("scroll amount");
+    expect(mac.calls).toHaveLength(0);
+  });
+
+  it("sends a drag with its two window-local points", async () => {
+    const mac = fakeMac();
+    await engineOn(mac).backgroundGesture(state, { type: "drag", from: { x: 1, y: 2 }, to: { x: 3, y: 4 } });
+    const input = scriptInput(mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "background")!);
+    expect(input).toMatchObject({ kind: "gesture", gesture: { type: "drag", from: { x: 1, y: 2 }, to: { x: 3, y: 4 } } });
+  });
+
   it("repeats one key combination and refuses out-of-range input before touching macOS", async () => {
     const mac = fakeMac();
     const engine = engineOn(mac);

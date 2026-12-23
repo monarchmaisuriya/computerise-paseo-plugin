@@ -303,6 +303,93 @@ describe("background accessibility boundary", () => {
     });
   });
 
+  describe("gestures in a background window", () => {
+    function gestures(gesture: Record<string, unknown>, options: { hit?: (x: number, y: number) => { window: string; secure: boolean } | null; supported?: boolean; keyed?: boolean; afterPost?: (count: number) => void } = {}) {
+      const b = boundary();
+      const posted: unknown[][] = [];
+      const keyed: number[] = [];
+      Object.assign(b.native, {
+        same: (a: string, c: string) => a === c,
+        clickCallsSupported: () => options.supported ?? true,
+        makeKeyWindow: () => { keyed.push(posted.length); return options.keyed ?? true; },
+        elementAt: (_pid: number, x: number, y: number) => (options.hit ? options.hit(x, y) : { window: "root", secure: false }),
+        postMouse: (pid: number, windowId: number, type: number, screen: unknown, local: unknown, clickState: number) => { posted.push(["mouse", pid, windowId, type, screen, local, clickState]); options.afterPost?.(posted.length); },
+        postScroll: (pid: number, windowId: number, screen: unknown, local: unknown, dy: number, dx: number) => { posted.push(["scroll", pid, windowId, screen, local, dy, dx]); options.afterPost?.(posted.length); },
+      });
+      const input = { kind: "gesture", pid: 42, windowId: 7, window, identity: window, gesture, promptOwners: ["com.apple.SecurityAgent"] };
+      const run = () => runInNewContext(`${BACKGROUND_PROGRAM}\nrunBackground(native, input)`, { native: b.native, input });
+      return { run, posted, keyed, native: b.native };
+    }
+    const scroll = { type: "scroll", point: { x: 10, y: 20 }, dy: -1, dx: 0, ticks: 3 };
+    const drag = { type: "drag", from: { x: 10, y: 20 }, to: { x: 110, y: 120 } };
+
+    it("posts one wheel step per tick at the screen and window-local point", () => {
+      const g = gestures(scroll);
+      expect(g.run()).toEqual({ accepted: true, foregroundChanged: false, pointerChanged: false });
+      expect(g.posted).toEqual(Array(3).fill(["scroll", 42, 7, { x: 110, y: 120 }, { x: 10, y: 20 }, -1, 0]));
+      expect(g.keyed).toEqual([]);
+    });
+
+    it("posts one pointer move for a hover", () => {
+      const g = gestures({ type: "hover", point: { x: 10, y: 20 } });
+      g.run();
+      expect(g.posted).toEqual([["mouse", 42, 7, 5, { x: 110, y: 120 }, { x: 10, y: 20 }, 0]]);
+    });
+
+    it("drags with a key window, a button down, ten dragged steps and a button up at the end point", () => {
+      const g = gestures(drag);
+      g.run();
+      expect(g.keyed).toEqual([0]);
+      expect(g.posted.map((p) => p[3])).toEqual([1, ...Array(10).fill(6), 2]);
+      expect(g.posted.at(-1)).toEqual(["mouse", 42, 7, 2, { x: 210, y: 220 }, { x: 110, y: 120 }, 1]);
+    });
+
+    it("releases the button and reports the steps when Escape stops a drag midway", () => {
+      let held = false;
+      const g = gestures(drag, { afterPost: (count) => { if (count === 4) held = true; } });
+      Object.assign(g.native, { escapeHeld: () => held });
+      expect(g.run).toThrow(/^You pressed Escape; dragging stopped after 3 of 10 steps and the button was released$/);
+      expect(g.posted.at(-1)).toEqual(["mouse", 42, 7, 2, { x: 140, y: 150 }, { x: 40, y: 50 }, 1]);
+    });
+
+    it("stops a scroll midway and counts the steps sent", () => {
+      let held = false;
+      const g = gestures(scroll, { afterPost: () => { held = true; } });
+      Object.assign(g.native, { escapeHeld: () => held });
+      expect(g.run).toThrow(/^You pressed Escape; scrolling stopped after 1 of 3 steps$/);
+    });
+
+    it("posts nothing when either drag end lies in another window or on a password field", () => {
+      const other = gestures(drag, { hit: (x) => (x > 200 ? { window: "other-window", secure: false } : { window: "root", secure: false }) });
+      expect(other.run).toThrow("[no-input] The point is not inside the observed window");
+      expect(other.posted).toEqual([]);
+      const secure = gestures(scroll, { hit: () => ({ window: "root", secure: true }) });
+      expect(secure.run).toThrow("[no-input] The point is on a password field");
+      expect(secure.posted).toEqual([]);
+    });
+
+    it("posts nothing outside the window, without the macOS calls, or without the key window for a drag", () => {
+      expect(gestures({ ...drag, to: { x: 500, y: 20 } }).run).toThrow("[no-input] The point is outside the window");
+      expect(gestures(scroll, { supported: false }).run).toThrow("[no-input] Background gestures are not supported on this macOS version");
+      const unkeyed = gestures(drag, { keyed: false });
+      expect(unkeyed.run).toThrow("[no-input] The app did not take the window as its key window");
+      expect(unkeyed.posted).toEqual([]);
+    });
+
+    it("posts nothing while a system prompt is on screen, the user is active, or the window changed", () => {
+      const prompt = gestures(scroll);
+      prompt.native.promptOnScreen = () => "com.apple.SecurityAgent";
+      expect(prompt.run).toThrow("[no-input] A macOS system prompt");
+      const active = gestures(scroll);
+      Object.assign(active.native, { userActive: () => true });
+      expect(active.run).toThrow("user is active");
+      const moved = gestures(scroll);
+      moved.native.windows = () => [{ ...window, title: "renamed" }];
+      expect(moved.run).toThrow("window changed");
+      expect([prompt, active, moved].flatMap((g) => g.posted)).toEqual([]);
+    });
+  });
+
   it("refuses secure controls", () => {
     const b = boundary();
     b.native.describe = () => ({ ...field, secure: true });

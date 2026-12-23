@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.24.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.25.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -131,7 +131,7 @@ Minimized restore retains a previously unique accessibility reference, bounded t
 
 Use `list_windows` to discover native app windows, `read_window` with its `pid` and `window_id`, then `act_window` with an element number from that read. These tools do not activate apps, move the real pointer, send global keys, or change the clipboard. The original screen-coordinate tools remain foreground tools; use the new window tools when you want to keep working in another app. Existing agents need to be recreated to receive the additional tools.
 
-Supported background actions are `press`, `set_value` (replace an editable value), `insert_text` (replace the observed selection, or insert at its cursor), and `scroll_up`, `scroll_down`, `scroll_left`, `scroll_right` when the control advertises a supported accessibility action. Scrollbars may expose increment/decrement actions; apps that do not expose scrolling refuse instead of using the real mouse. Canvas clicks, hover, drag, arbitrary key chords, minimized windows, and windows on other Spaces are not supported by this path.
+Supported background actions are `press`, `set_value` (replace an editable value), `insert_text` (replace the observed selection, or insert at its cursor), and `scroll_up`, `scroll_down`, `scroll_left`, `scroll_right` when the control advertises a supported accessibility action. Scrollbars may expose increment/decrement actions; apps that do not expose scrolling refuse instead of using the real mouse. Arbitrary accessibility actions, minimized windows, and windows on other Spaces are not supported by this path; clicks, scrolls without a scroll control, hover and drag go through `click_window`, `scroll_window`, `hover_window` and `drag_window`, below.
 
 The window is bound to its process launch identity, window ID, bounds, and a fresh control signature. A closed/moved window, restarted process, changed control value or selection requires another read. Observations expire after 120 seconds and clear on mode changes, Stop, turn end, or close. Ambiguous window matching refuses. Secure fields cannot be read or edited, and text editing refuses values longer than the 2000-unit observation bound. Identical replacement controls with identical public attributes cannot be distinguished.
 
@@ -166,6 +166,13 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 - **How it works.** The click goes to the app's process only (`CGEventPostToPid`), carrying the window number and the window-relative point. Two undocumented macOS calls are used: `CGEventSetWindowLocation`, and `SLPSPostEventRecordTo`, which makes the window its app's key window without activating the app; without them macOS drops the click. If a macOS update removes either call, every click is refused and nothing is sent.
 - **Checks.** Before anything is sent: the point must be inside the window and land on a control of that window (not a covering window, not a password field), the window must not have moved or changed since the read, you must not be active in that app, no system prompt may be on screen, and Escape must not be held. Escape and prompts are checked again before the second click of a double click. After the click, the front app and pointer are checked unchanged.
 - **Limits.** Tested live on TextEdit, covered by another app's window, on macOS 26. Chromium apps (Chrome, Electron) are not tested yet. If the script host is killed between button down and button up, the app may see the button as held until the next click.
+
+### Background scroll, hover and drag
+
+- **`scroll_window`**, **`hover_window`** and **`drag_window`** scroll by lines, move a virtual pointer, or drag with the left button at window-local points of a background window, without bringing it forward or moving your pointer. They are off until you turn on **Background gestures** in Computerise settings, in every mode including Bypass; this switch is separate from Background clicks. Use `scroll_window` where `act_window` has no scroll action, such as a canvas or a web page.
+- **How it works.** Each event goes to the app's process only (`CGEventPostToPid`) with the window number and window-relative point, through the same undocumented calls as `click_window`. A drag first makes the window its app's key window; scroll and hover do not need it.
+- **Checks.** The same as for clicks: a fresh `read_window`, every point (both ends of a drag) inside the window and on a control of it that is not a password field, the window unchanged, you not active in that app, no system prompt, Escape not held. Escape is checked before every event, system prompts before the first and every fifth. A drag stays inside one window, takes 10 steps, and if Escape or a prompt stops it midway, the button is released at the last point. After the gesture, the front app and pointer are checked unchanged.
+- **Limits.** Tested live on TextEdit, covered by another app's window, on macOS 26: a 20-line scroll took about 0.5 seconds. Hover is covered by unit tests only, and Chromium apps are not tested. If the script is killed during a drag (Stop, a mode change, a timeout), no button-up is sent and the app may treat the button as held until you click in that window.
 
 ### Background typing, Escape, password fields and wider blocks
 

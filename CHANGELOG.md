@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.25.0] - 2026-12-23
+
+- New `scroll_window`, `hover_window` and `drag_window` tools: scroll, hover and drag with the left button at window-local points of a background window, without bringing it forward or moving the pointer. Off until **Background gestures** is turned on in settings, in every mode including Bypass. They pass the same checks as `click_window`; a drag stays inside one window and releases the button if Escape or a system prompt stops it midway.
+- Tested live on TextEdit. Hover and Chromium apps are not tested live yet.
+
 ## [0.24.0] - 2026-12-19
 
 - Cleaner computer-mode header. The button reads `Computer: Off`, `Ask`, `Auto`, `Bypass` or `Mixed`, and the menu lists the four mode names without a chat count.
