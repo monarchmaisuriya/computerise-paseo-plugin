@@ -35,7 +35,9 @@ const SHOWN_TEXT_CHARS = 300;
 // Time for the screen to redraw before the reads that report an action's result.
 const SETTLE_MS = 300;
 const SNAPSHOT_ELEMENTS = 200;
-const MAX_WAIT_SECONDS = 10;
+// Below the 55 seconds a client with an unraised limit waits for one call.
+const MAX_WAIT_SECONDS = 30;
+const BYPASS_RATE_FACTOR = 5;
 
 export const OFF_MESSAGE = "Computer use is off for this agent; the user can turn it on with /computer ask";
 const NOT_READY = "Computer use is not ready for this agent yet; try again in a moment";
@@ -62,6 +64,10 @@ export type Outcome = { input: "not_sent" | "sent" | "unknown"; verified: boolea
 // Background and window-lifecycle actions are bound to the exact observed window, not to the front app.
 function inputTarget(spec: { background?: true; lifecycle?: true }): InputTarget {
   return spec.background || spec.lifecycle ? "exact-window" : "app";
+}
+
+function rateFactor(mode: Mode): number {
+  return mode === "bypass" ? BYPASS_RATE_FACTOR : 1;
 }
 
 function auditFailed(error: unknown): void {
@@ -681,7 +687,7 @@ export class ComputerMcp {
     try {
       const mode = this.requireRunning(agentId);
       this.requireOperation(agentId, context, mode);
-      if (tool === "screenshot") calls.take(agentId);
+      if (tool === "screenshot") calls.take(agentId, rateFactor(mode));
       const result = await this.onScreen(agentId, mode, spec, {}, true, context);
       target = result.target;
       await audit.record({ agentId, tool, target, outcome: "ok" }).catch(auditFailed);
@@ -785,8 +791,8 @@ export class ComputerMcp {
       else if (context.epoch !== epoch) throw new Refusal("This operation was revoked; start a new request");
       const mode = spec.kind === "info" ? this.options.control.mode(agentId) : this.requireRunning(agentId);
       if (spec.kind !== "info" && this.effectiveScope(agentId) && ["click", "cursor_position", "drag", "key", "move", "open_app", "screenshot", "scroll", "type", "ui_snapshot", "zoom"].includes(tool)) throw new Refusal("This agent has app/window restrictions; use the scoped window tools instead of foreground desktop tools");
-      calls.take(agentId);
-      if (spec.kind === "action") rates.take(agentId);
+      calls.take(agentId, rateFactor(mode));
+      if (spec.kind === "action") rates.take(agentId, rateFactor(mode));
       const result =
         spec.kind === "pause" ? { content: await spec.run(args, agentId, context), target: null } : spec.kind === "info" ? { content: await spec.run(agentId), target: null } : await this.onScreen(agentId, mode, spec, args, false, context);
       target = result.target;
@@ -1058,12 +1064,12 @@ export class ComputerMcp {
       },
     });
     // A click at a window-local point of a background window, posted to its process only. Off unless the
-    // backgroundClicks setting is on, in every mode, because it relies on an undocumented macOS call.
-    register<{ pid: number; window_id: number; x: number; y: number; button?: "left" | "right"; count?: number }>("click_window", "Click in background window", "Click a point of a background window you read with read_window or find_control in the last 120 seconds, without bringing it forward or moving the pointer. x and y are window-local points, the pixels of preview_window. count 2 double clicks (left only). Off unless 'Background clicks' is on in Computerise settings. Refused during system prompts, on password fields, when the point is not on the window, and when the window moved.", { ...windowInput, x: z.number().min(0), y: z.number().min(0), button: z.enum(["left", "right"]).optional(), count: z.number().int().min(1).max(2).optional() }, {
+    // backgroundClicks setting is on or the agent is in Bypass, because it relies on an undocumented macOS call.
+    register<{ pid: number; window_id: number; x: number; y: number; button?: "left" | "right"; count?: number }>("click_window", "Click in background window", "Click a point of a background window you read with read_window or find_control in the last 120 seconds, without bringing it forward or moving the pointer. x and y are window-local points, the pixels of preview_window. count 2 double clicks (left only). Outside Bypass, off unless 'Background clicks' is on in Computerise settings. Refused during system prompts, on password fields, when the point is not on the window, and when the window moved.", { ...windowInput, x: z.number().min(0), y: z.number().min(0), button: z.enum(["left", "right"]).optional(), count: z.number().int().min(1).max(2).optional() }, {
       kind: "action", background: true, backgroundTool: "click_window", needsWorkingApp: false,
       target: async (agentId, args, _working, planned) => {
         const settings = await this.options.settings();
-        if (!settings.backgroundClicks) throw new Refusal("Background clicks are off. Turn on 'Background clicks' in Computerise settings");
+        if (!settings.backgroundClicks && this.requireRunning(agentId) !== "bypass") throw new Refusal("Background clicks are off. Turn on 'Background clicks' in Computerise settings");
         if ((args.count ?? 1) === 2 && (args.button ?? "left") !== "left") throw new Refusal("Double click is left only");
         const state = this.requireFreshBackground(agentId, planned?.background ?? this.backgroundStates.get(agentId), args.pid, args.window_id);
         if (args.x >= state.window.width || args.y >= state.window.height) throw new Refusal(`The point is outside the window (${state.window.width} x ${state.window.height} points)`);
@@ -1079,12 +1085,12 @@ export class ComputerMcp {
       },
     });
     // Wheel, hover and drag gestures at window-local points of a background window, posted to its process
-    // only. Off unless the backgroundGestures setting is on, in every mode, because they rely on the same
+    // only. Off unless the backgroundGestures setting is on or the agent is in Bypass: they rely on the same
     // undocumented macOS calls as click_window.
     const localPoint = z.array(z.number().min(0)).length(2);
     const gestureTarget = async (agentId: string, args: { pid: number; window_id: number }, points: number[][], planned: Target | null): Promise<Target> => {
       const settings = await this.options.settings();
-      if (!settings.backgroundGestures) throw new Refusal("Background gestures are off. Turn on 'Background gestures' in Computerise settings");
+      if (!settings.backgroundGestures && this.requireRunning(agentId) !== "bypass") throw new Refusal("Background gestures are off. Turn on 'Background gestures' in Computerise settings");
       const state = this.requireFreshBackground(agentId, planned?.background ?? this.backgroundStates.get(agentId), args.pid, args.window_id);
       for (const [x, y] of points) if (x >= state.window.width || y >= state.window.height) throw new Refusal(`The point is outside the window (${state.window.width} x ${state.window.height} points)`);
       const window = await selectedWindow(args.pid, args.window_id, settings, agentId);
@@ -1096,7 +1102,7 @@ export class ComputerMcp {
       const result = await engine.backgroundGesture(target.background!, input);
       if (result.foregroundChanged || result.pointerChanged) throw new Error("The app accepted the gesture but changed foreground focus or pointer position. Stop and inspect before retrying");
     };
-    const gestureRefusals = "Off unless 'Background gestures' is on in Computerise settings. Refused during system prompts, on password fields, when a point is not on the window, and when the window moved.";
+    const gestureRefusals = "Outside Bypass, off unless 'Background gestures' is on in Computerise settings. Refused during system prompts, on password fields, when a point is not on the window, and when the window moved.";
     register<{ pid: number; window_id: number; x: number; y: number; direction: ScrollDirection; amount?: number }>("scroll_window", "Scroll in background window", `Scroll by lines at a point of a background window you read with read_window or find_control in the last 120 seconds, without bringing it forward or moving the pointer. Use it where act_window has no scroll action. x and y are window-local points, the pixels of preview_window. ${gestureRefusals}`, { ...windowInput, x: z.number().min(0), y: z.number().min(0), direction: z.enum(["up", "down", "left", "right"]), amount: z.number().int().min(1).max(LIMITS.scrollAmount).optional() }, {
       kind: "action", background: true, backgroundTool: "scroll_window", needsWorkingApp: false,
       target: (agentId, args, _working, planned) => gestureTarget(agentId, args, [[args.x, args.y]], planned),
@@ -1244,8 +1250,8 @@ export class ComputerMcp {
       { seconds: z.number().min(0.1).max(MAX_WAIT_SECONDS) },
       {
         kind: "pause",
-        run: async ({ seconds }) => {
-          await new Promise((resolve) => setTimeout(resolve, seconds * 1_000));
+        run: async ({ seconds }, _agentId, { signal }) => {
+          await sleep(seconds * 1_000, signal);
           return textContent(`Waited ${seconds} seconds`);
         },
       },

@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.25.3**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.26.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -103,6 +103,10 @@ shared/           -> validated contracts and blocklist data
 
 Choose **Bypass approvals** in the Computer panel or workspace header, or use `/computer bypass`. No input action asks for approval, including Command, Control, and Option shortcuts. Automatic mode still asks for those shortcuts. Bypass is never the default and normal mode cycling never enters it.
 
+In Bypass, background clicks and gestures work without their settings switches, and an agent may make 300 actions and 600 calls a minute instead of 60 and 120. In every mode, one call scrolls up to 100 lines, repeats a key up to 100 times, types up to 2,000 characters and waits up to 30 seconds; longer calls would outlive the 55 seconds some agents wait for an answer.
+
+A click on the menu bar belongs to the app whose item is there, so that app's blocks apply. A point where macOS reports no app is refused. Automatic clicks menu-bar items, including system ones such as Wi-Fi, without asking, as it does windows.
+
 Stop, pause, cancellation, caller identity, the exclusive screen lease, rate limits, macOS permissions and exact-target checks remain enforced. Bypass ignores built-in/user app blocks, hidden-app rules and saved app/window restrictions, including Paseo permission controls and signed-in sensitive apps. Visible content returned to the agent goes to its model provider. Only use Bypass for an agent you trust. Changing Bypass to a lower mode interrupts its running input and rechecks queued shortcuts.
 
 The panel distinguishes missing permissions from readiness, includes background agents across every list page, names the controlling agent, and labels screenshots as historical rather than live. Action results distinguish sending input from verifying the intended effect. Pointer input checks the process as well as the app immediately before posting; typing checks the foreground receiver before every character. Foreground input is still global and a nonactivating panel may receive keys without becoming the front app. This is not background window control.
@@ -162,14 +166,14 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 
 ### Background clicks
 
-- **`click_window`** clicks a point of a background window, without bringing it forward or moving your pointer. It is off until you turn on **Background clicks** in Computerise settings, in every mode including Bypass. The agent first reads the window with `read_window` or `find_control` (a `preview_window` alone is not enough), then gives `x` and `y` as window-local points, which are the pixels of `preview_window`. `button` is `left` or `right`; `count: 2` double clicks (left only).
+- **`click_window`** clicks a point of a background window, without bringing it forward or moving your pointer. Outside Bypass it is off until you turn on **Background clicks** in Computerise settings; agents in Bypass need no switch. The agent first reads the window with `read_window` or `find_control` (a `preview_window` alone is not enough), then gives `x` and `y` as window-local points, which are the pixels of `preview_window`. `button` is `left` or `right`; `count: 2` double clicks (left only).
 - **How it works.** The click goes to the app's process only (`CGEventPostToPid`), carrying the window number and the window-relative point. Two undocumented macOS calls are used: `CGEventSetWindowLocation`, and `SLPSPostEventRecordTo`, which makes the window its app's key window without activating the app; without them macOS drops the click. If a macOS update removes either call, every click is refused and nothing is sent.
 - **Checks.** Before anything is sent: the point must be inside the window and land on a control of that window (not a covering window, not a password field), the window must not have moved or changed since the read, you must not be active in that app, no system prompt may be on screen, and Escape must not be held. Escape and prompts are checked again before the second click of a double click. After the click, the front app and pointer are checked unchanged.
 - **Limits.** Tested live on TextEdit, covered by another app's window, on macOS 26. Chromium apps (Chrome, Electron) are not tested yet. If the script host is killed between button down and button up, the app may see the button as held until the next click.
 
 ### Background scroll, hover and drag
 
-- **`scroll_window`**, **`hover_window`** and **`drag_window`** scroll by lines, move a virtual pointer, or drag with the left button at window-local points of a background window, without bringing it forward or moving your pointer. They are off until you turn on **Background gestures** in Computerise settings, in every mode including Bypass; this switch is separate from Background clicks. Use `scroll_window` where `act_window` has no scroll action, such as a canvas or a web page.
+- **`scroll_window`**, **`hover_window`** and **`drag_window`** scroll by lines, move a virtual pointer, or drag with the left button at window-local points of a background window, without bringing it forward or moving your pointer. Outside Bypass they are off until you turn on **Background gestures** in Computerise settings, a separate switch from Background clicks; agents in Bypass need no switch. Use `scroll_window` where `act_window` has no scroll action, such as a canvas or a web page.
 - **How it works.** Each event goes to the app's process only (`CGEventPostToPid`) with the window number and window-relative point, through the same undocumented calls as `click_window`. A drag first makes the window its app's key window; scroll and hover do not need it.
 - **Checks.** The same as for clicks: a fresh `read_window`, every point (both ends of a drag) inside the window and on a control of it that is not a password field, the window unchanged, you not active in that app, no system prompt, Escape not held. Escape is checked before every event, system prompts before the first and every fifth. A drag stays inside one window, takes 10 steps, and if Escape or a prompt stops it midway, the button is released at the last point. After the gesture, the front app and pointer are checked unchanged.
 - **Limits.** Tested live on TextEdit, covered by another app's window, on macOS 26: a 20-line scroll took about 0.5 seconds. Hover is covered by unit tests only, and Chromium apps are not tested. If Stop, a mode change, a cancelled call or the time limit arrives during a drag, the drag is asked to stop and has 0.5 seconds to release the button where it is before its script is ended; it reports how many steps ran. Only a drag stuck in a single macOS call for longer than that is ended without a button-up.

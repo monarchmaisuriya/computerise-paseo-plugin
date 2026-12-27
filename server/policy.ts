@@ -138,10 +138,12 @@ export class RateLimiter {
     private readonly now: () => number = Date.now,
   ) {}
 
-  take(agentId: string): void {
+  // Bypass passes a higher factor: more room for a trusted agent, and still an end to a runaway loop.
+  take(agentId: string, factor = 1): void {
+    const limit = this.limit * factor;
     const now = this.now();
     const recent = (this.times.get(agentId) ?? []).filter((time) => now - time < this.windowMs);
-    if (recent.length >= this.limit) throw new Error(`Refused: ${this.limit} actions in the last minute. Slow down.`);
+    if (recent.length >= limit) throw new Error(`Refused: ${limit} actions in the last minute. Slow down.`);
     this.times.set(agentId, [...recent, now]);
   }
 

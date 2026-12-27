@@ -41,7 +41,7 @@ Computerise controls only the main display and takes over the real pointer and k
 
 ## Bypass approvals
 
-Bypass grants unrestricted app access without action approvals, including global shortcuts. It ignores built-in/user app blocks, hidden-app rules and saved app/window scope. Stop, pause, cancellation, identity, exclusive lease, limits, macOS permissions and exact-target checks remain. Existing saved Bypass agents receive the same broader access on upgrade. Only use Bypass for trusted agents; visible content reaches their model provider. Saved restrictions resume when Bypass ends.
+Bypass grants unrestricted app access without action approvals, including global shortcuts. It ignores built-in/user app blocks, hidden-app rules and saved app/window scope, needs no switch for background clicks and gestures, and has five times the rate limits. Stop, pause, cancellation, identity, exclusive lease, limits, macOS permissions and exact-target checks remain. Existing saved Bypass agents receive the same broader access on upgrade. Only use Bypass for trusted agents; visible content reaches their model provider. Saved restrictions resume when Bypass ends.
 
 The Computer panel explains each mode, reports permission setup separately from readiness, includes background agents, and shows the controlling agent, capture time, and activity context. Screenshots are historical, not live. Input results say when input was sent without claiming the intended effect was verified. Pointer actions recheck the target process and app before posting, and typing checks the front app before each character. Foreground input remains global; a panel can receive keys without becoming the front app.
 

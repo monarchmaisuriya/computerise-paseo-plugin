@@ -19,8 +19,8 @@ import { desktopDisplaySchema, displayAt, layoutKey, requireCoveredSegment, sele
 export const LIMITS = {
   typeUnits: 2000,
   clickCount: 3,
-  keyRepeat: 20,
-  scrollAmount: 20,
+  keyRepeat: 100,
+  scrollAmount: 100,
   snapshotElements: 400,
 } as const;
 
@@ -349,11 +349,11 @@ export class MacEngine {
 
   // owners are the apps the caller checked at each point; the script refuses to post if another
   // app's window is there when it runs.
-  private async pointer(input: object, owners: readonly (Point & WindowIdentity)[], end: Point, layout?: DesktopDisplay[]): Promise<void> {
+  private async pointer(input: object, owners: readonly (Point & WindowIdentity)[], end: Point, layout?: DesktopDisplay[], timeoutMs = SCRIPT_TIMEOUT_MS): Promise<void> {
     const observed = owners.find((owner) => owner.layout)?.layout;
     if (observed && layoutKey(observed) !== layoutKey(layout ?? [])) throw new Error("Display layout changed since observation; take a fresh screenshot");
     const expect = owners.map(({ x, y, bundleId, within, pid }) => ({ x, y, bundleId, within, ...(pid === undefined ? {} : { pid }) }));
-    requireCursorAt(await this.script("pointer", { ...input, promptOwners, expect, ...(observed || layout ? { layout: observed ?? layout } : {}) }, pointSchema), end);
+    requireCursorAt(await this.script("pointer", { ...input, promptOwners, expect, ...(observed || layout ? { layout: observed ?? layout } : {}) }, pointSchema, timeoutMs), end);
   }
 
   async move(point: Point, owner: WindowIdentity): Promise<void> {
@@ -386,7 +386,7 @@ export class MacEngine {
     const status = await this.status();
     requireTrusted(status);
     this.requireDesktopPoint(point, status);
-    await this.pointer({ action: "scroll", ...point, ...SCROLL_TICK[direction], ticks: amount }, [{ ...point, ...owner }], point, status.displays);
+    await this.pointer({ action: "scroll", ...point, ...SCROLL_TICK[direction], ticks: amount }, [{ ...point, ...owner }], point, status.displays, SCRIPT_TIMEOUT_MS + amount * MS_PER_GESTURE_STEP);
   }
 
   // Bind the observed process too when supplied; another instance of the same app is not the receiver.

@@ -71,7 +71,19 @@ function run() {
 // full-screen window at layer 21. The hit test returns 0 until NSApplication connects to the window
 // server. It takes Cocoa coordinates, whose origin is the bottom-left of the main display. Needs
 // AppKit, CoreGraphics, and ENCLOSING_APPS.
-const WINDOW_OWNER_AT = String.raw`
+// The Window Server draws the whole menu bar as one window, so there the owner is the app whose item
+// accessibility reports at the point; with none, the Window Server stays the owner and is refused.
+export const WINDOW_OWNER_AT = String.raw`
+ObjC.import('ApplicationServices');
+var MENU_BAR_LAYER = 24;
+function menuBarItemApp(x, y) {
+  var system = $.AXUIElementCreateSystemWide(), item = Ref(), pid = Ref('int');
+  $.AXUIElementSetMessagingTimeout(system, 1.0);
+  if ($.AXUIElementCopyElementAtPosition(system, x, y, item) !== 0) return null;
+  if ($.AXUIElementGetPid(ObjC.castRefToObject(item[0]), pid) !== 0) return null;
+  var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid[0]);
+  return app.isNil() ? null : { pid: pid[0], app: app };
+}
 function windowOwnerAt(x, y) {
   $.NSApplication.sharedApplication;
   var mainHeight = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
@@ -83,9 +95,11 @@ function windowOwnerAt(x, y) {
     var w = windows[i];
     if (w.kCGWindowNumber !== hit) continue;
     var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(w.kCGWindowOwnerPID);
+    var item = app.isNil() && w.kCGWindowLayer === MENU_BAR_LAYER ? menuBarItemApp(x, y) : null;
+    if (item) app = item.app;
     return {
-      pid: w.kCGWindowOwnerPID,
-      name: w.kCGWindowOwnerName || '',
+      pid: item ? item.pid : w.kCGWindowOwnerPID,
+      name: (item ? ObjC.unwrap(app.localizedName) : w.kCGWindowOwnerName) || '',
       bundleId: app.isNil() ? null : (ObjC.unwrap(app.bundleIdentifier) || null),
       within: runningAppWithin(app),
       layer: w.kCGWindowLayer

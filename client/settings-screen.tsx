@@ -70,7 +70,7 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSwitch
             label="Let agents click background windows"
-            hint="click_window clicks a point in a window you are not using, without moving your pointer or changing the front app. It relies on an undocumented macOS call; off refuses every background click, in every mode including Bypass."
+            hint="click_window clicks a point in a window you are not using, without moving your pointer or changing the front app. It relies on an undocumented macOS call; off refuses every background click outside Bypass. Agents in Bypass can always use it."
             value={settings.values.backgroundClicks}
             disabled={settings.saving || hasDraft}
             onValueChange={(on) => save({ ...settings.values, backgroundClicks: on })}
@@ -81,7 +81,7 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSwitch
             label="Let agents scroll, hover and drag in background windows"
-            hint="scroll_window, hover_window and drag_window act in a window you are not using, without moving your pointer or changing the front app. They rely on the same undocumented macOS calls as background clicks; off refuses them, in every mode including Bypass."
+            hint="scroll_window, hover_window and drag_window act in a window you are not using, without moving your pointer or changing the front app. They rely on the same undocumented macOS calls as background clicks; off refuses them outside Bypass. Agents in Bypass can always use them."
             value={settings.values.backgroundGestures}
             disabled={settings.saving || hasDraft}
             onValueChange={(on) => save({ ...settings.values, backgroundGestures: on })}

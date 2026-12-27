@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.26.0] - 2026-12-27
+
+- Menu-bar items can be clicked. macOS draws the menu bar as one window with no app identity, so every click there was refused as "Window Server (unknown app)". The click now belongs to the app whose item is at that point, and that app's blocks apply; a point with no app is still refused. This applies in every mode: Automatic clicks menu-bar items without asking.
+- Bypass no longer needs the **Background clicks** and **Background gestures** switches. This also applies to agents already in Bypass, including when the switches are off. Outside Bypass the switches work as before.
+- Bypass allows 300 actions and 600 calls a minute, up from 60 and 120.
+- In every mode, `scroll` and `scroll_window` take up to 100 lines (was 20), `key` and `type_window` repeat a key up to 100 times (was 20), and `wait` takes up to 30 seconds (was 10) and ends when the call is cancelled.
+- Unchanged in Bypass: Stop, pause, holding Escape, the refusal to send input while a macOS password or consent prompt is on screen, the pause while you use the same app, and the checks that the target has not changed.
+
 ## [0.25.3] - 2026-12-27
 
 - Stop, a mode change, a cancelled call or the time limit no longer leaves a background drag's button held. The script host asks the running drag to stop and gives it 0.5 seconds to release the button and report how many steps ran; only a drag that does not answer in that time is ended without a button-up. Other scripts are still ended at once.
