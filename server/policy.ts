@@ -14,10 +14,15 @@ export type Point = { x: number; y: number };
 
 const STRICTNESS: readonly BlockLevel[] = ["none", "no-input", "no-view"];
 
+// How an action finds its receiver. Foreground tools confirm the front app by bundle id; exact-window
+// tools are bound to a process launch, a window id and a fresh read, so they need no bundle id.
+export type InputTarget = "app" | "exact-window";
+
 // An app inside a blocked app's bundle, such as its menu-bar helper, is blocked at least as strictly
-// as every app that contains it.
-export function blockLevel(app: { bundleId: string | null; within: readonly string[] }, settings: Settings, mode?: Mode): BlockLevel {
-  if (mode === "bypass") return app.bundleId === null ? "no-input" : "none";
+// as every app that contains it. Bypass ignores every block, but an app with no bundle id (for example
+// one launched through sandbox-exec) takes input only through the exact-window tools.
+export function blockLevel(app: { bundleId: string | null; within: readonly string[] }, settings: Settings, mode?: Mode, target: InputTarget = "app"): BlockLevel {
+  if (mode === "bypass") return app.bundleId === null && target === "app" ? "no-input" : "none";
   const levels = [app.bundleId, ...app.within].map((bundleId) => ownLevel(bundleId, settings, mode));
   return levels.reduce((strictest, level) => (STRICTNESS.indexOf(level) > STRICTNESS.indexOf(strictest) ? level : strictest));
 }

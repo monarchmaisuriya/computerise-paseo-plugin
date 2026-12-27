@@ -9,10 +9,10 @@ import { MODE_DESCRIPTIONS } from "../shared/modes";
 import { type Approvals, type ApprovalScopes, singleApp } from "./approvals";
 import type { AuditLog } from "./audit";
 import { center, describeChange, describeElement, type ElementTables, type ExpectedElement, matchLive, pickElement } from "./elements";
-import { activeDisplays, type Capture, LIMITS, NoInputError, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot, type BackgroundGesture } from "./engine";
+import { activeDisplays, type Capture, LIMITS, NoInputError, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot, type BackgroundGesture, type AppInfo } from "./engine";
 import { layoutKey, selectDisplay } from "./displays";
 import { canBeGlobalShortcut } from "./keys";
-import { type AppRef, blockLevel, type ControlStore, type Failsafe, type Lease, LeaseHeldError, MODE_RANK, type RateLimiter } from "./policy";
+import { type AppRef, blockLevel, type ControlStore, type Failsafe, type InputTarget, type Lease, LeaseHeldError, MODE_RANK, type RateLimiter } from "./policy";
 import type { Seats } from "./seats";
 import { sleep } from "./sleep";
 import type { TokenAuthority, TokenScope } from "./tokens";
@@ -58,6 +58,11 @@ type CallContext = { signal?: AbortSignal; maxWaitMs: number; progress?: () => v
 // expected condition was then observed (null when none was checked). Set by the pipeline as it goes,
 // never parsed from message text. A call owns its own object, so nested calls never share one.
 export type Outcome = { input: "not_sent" | "sent" | "unknown"; verified: boolean | null };
+
+// Background and window-lifecycle actions are bound to the exact observed window, not to the front app.
+function inputTarget(spec: { background?: true; lifecycle?: true }): InputTarget {
+  return spec.background || spec.lifecycle ? "exact-window" : "app";
+}
 
 function auditFailed(error: unknown): void {
   console.error(`[computerise] audit write failed: ${String(error)}`);
@@ -121,7 +126,7 @@ function capturedPid(status: ScreenStatus, settings: Settings): number | null {
 // What an action acts on: the receivers (the apps that get the input) and, for pointer actions,
 // the point, plus the control it names when given by element number. live is the window read just
 // before acting, for an element action.
-type Target = { apps: AppRef[]; point: Point | null; element: ExpectedElement | null; allowSecureField?: true; live?: UiSnapshot; background?: BackgroundState; window?: BackgroundWindow; lifecycleResult?: { accepted: true; verified: boolean } };
+type Target = { apps: AppRef[]; point: Point | null; element: ExpectedElement | null; allowSecureField?: true; live?: UiSnapshot; background?: BackgroundState; window?: BackgroundWindow; lifecycleResult?: { accepted: true; verified: boolean }; opens?: AppInfo };
 
 // The front window's controls just before an action, compared with a read after it; before is null
 // when nothing was read (no app in front, or one blocked from view).
@@ -468,9 +473,9 @@ export class ComputerMcp {
     return next;
   }
 
-  private requireInputAllowed(agentId: string, apps: AppRef[], settings: Settings): void {
+  private requireInputAllowed(agentId: string, apps: AppRef[], settings: Settings, target: InputTarget = "app"): void {
     const mode = this.requireRunning(agentId);
-    for (const app of apps) if (blockLevel(app, settings, mode) !== "none") throw new Refusal(`${appLabel(app)} is blocked for input`);
+    for (const app of apps) if (blockLevel(app, settings, mode, target) !== "none") throw new Refusal(`${appLabel(app)} is blocked for input`);
   }
 
   private async appAt(point: Point): Promise<AppRef> {
@@ -531,7 +536,7 @@ export class ComputerMcp {
     const working = this.options.lease.workingApp(agentId);
     if (spec.needsWorkingApp && working === null) throw new Refusal("Take a screenshot first, so the plugin knows which app you are working in");
     const planned = await spec.target(agentId, args, working, null);
-    this.requireInputAllowed(agentId, planned.apps, settings);
+    this.requireInputAllowed(agentId, planned.apps, settings, inputTarget(spec));
     const description = spec.describe(args, planned);
     const shortcut = spec.alwaysAsks?.(args) === true;
     const asks = mode === "ask" || (mode === "auto" && shortcut);
@@ -582,12 +587,12 @@ export class ComputerMcp {
         await this.stopAll();
         throw new Refusal("The pointer is in the top-left corner, so computer use is now stopped; the user can resume it from the Computer panel");
       }
-      this.requireInputAllowed(agentId, actual.apps, executionSettings);
+      this.requireInputAllowed(agentId, actual.apps, executionSettings, inputTarget(spec));
       const max = this.options.elements.get(agentId)?.max ?? SNAPSHOT_ELEMENTS;
       const before = spec.background || spec.lifecycle ? null : actual.live && actual.element ? { pid: actual.element.pid, elements: actual.live.elements } : await this.controlsBefore(agentId, executionStatus, executionSettings, max);
       // The read above can take seconds, so everything is checked again right before the input.
       const finalSettings = await this.options.settings();
-      this.requireInputAllowed(agentId, actual.apps, finalSettings);
+      this.requireInputAllowed(agentId, actual.apps, finalSettings, inputTarget(spec));
       this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
       // Typing into a password field was allowed because the agent was in Bypass when the target was chosen.
       if (actual.allowSecureField && this.requireRunning(agentId) !== "bypass") throw new Refusal("The agent left Bypass while this action waited; nothing was done");
@@ -1407,10 +1412,10 @@ export class ComputerMcp {
       target: async (_agentId, { name }) => {
         const app = await engine.resolveApp(name);
         if (app === null) throw new Refusal(`No app named ${JSON.stringify(name)}`);
-        return { apps: [{ bundleId: app.bundleId, name, within: app.within }], point: null, element: null };
+        return { apps: [{ bundleId: app.bundleId, name, within: app.within }], point: null, element: null, opens: app };
       },
       describe: (_args, { apps: [app] }) => `open ${appLabel(app)}`,
-      act: async (_args, { apps: [app] }) => engine.openApp(app.bundleId as string),
+      act: async (_args, { opens }) => engine.openApp(opens!),
       after: (agentId, _args, { apps: [app] }) => lease.setWorkingApp(agentId, app),
     });
 

@@ -176,7 +176,7 @@ describe("the computer MCP endpoint", () => {
     expect(mac.calls.filter((entry) => entry.method === "openApp")).toEqual([]);
     approvals.answer(row.requestId, "agent-x", true);
     expect(await pending).toMatchObject({ isError: false });
-    expect(mac.calls.filter((entry) => entry.method === "openApp")).toEqual([{ method: "openApp", args: ["com.apple.Notes"] }]);
+    expect(mac.calls.filter((entry) => entry.method === "openApp")).toEqual([{ method: "openApp", args: ["com.apple.Notes", "/Applications/Notes.app"] }]);
   });
 
   it("does not open the foreground app when its approval is denied", async () => {
@@ -662,6 +662,32 @@ describe("the computer MCP endpoint", () => {
         await call(client, "read_window");
         mac.engine.backgroundKeys = async () => { throw new NoInputError("Keyboard focus moved off the observed control; read_window again; no input was sent"); };
         expect(await call(client, "type_window")).toMatchObject({ isError: true, text: expect.stringContaining("Keyboard focus moved"), outcome: { input: "not_sent" } });
+      });
+    });
+
+    describe("apps without a bundle id", () => {
+      const unnamed = { name: "Synthetic Check", bundleId: null, within: [], pid: 42 };
+      beforeEach(() => {
+        mac.screen.backgroundWindows = [{ id: 7, ...unnamed, instance: "test-launch-1", title: "Document", x: 10, y: 20, width: 300, height: 400 }];
+      });
+
+      it("acts on their exact windows in Bypass", async () => {
+        const client = await agent("agent-x", "bypass");
+        expect(await call(client, "manage_window")).toMatchObject({ isError: false });
+        await call(client, "read_window");
+        expect(await call(client, "act_window")).toMatchObject({ isError: false });
+        await call(client, "read_window");
+        expect(await call(client, "type_window")).toMatchObject({ isError: false });
+      });
+
+      it("refuses them in Automatic, and refuses foreground keys to them even in Bypass", async () => {
+        const client = await agent("agent-x", "auto");
+        expect(await call(client, "manage_window")).toMatchObject({ isError: true, text: expect.stringContaining("(unknown app) is blocked for input") });
+        await control.setMode("agent-x", "bypass");
+        mac.screen.front = unnamed;
+        await call(client, "screenshot");
+        expect(await call(client, "key")).toMatchObject({ isError: true, text: expect.stringContaining("blocked for input") });
+        expect(mac.calls.filter((entry) => entry.method === "key" || entry.method === "manageWindow")).toEqual([]);
       });
     });
 
@@ -2263,8 +2289,8 @@ describe("the computer MCP endpoint", () => {
 
     it("names the new front app when the action brought one forward", async () => {
       const client = await agent("agent-x", "auto");
-      mac.engine.openApp = async (bundleId) => {
-        mac.calls.push({ method: "openApp", args: [bundleId] });
+      mac.engine.openApp = async (app) => {
+        mac.calls.push({ method: "openApp", args: [app.bundleId] });
         mac.screen.front = NOTES;
         mac.screen.elements = [SAVE];
       };
@@ -2276,8 +2302,8 @@ describe("the computer MCP endpoint", () => {
     it("never reads a front app blocked from view before acting", async () => {
       const client = await agent("agent-x", "auto");
       mac.screen.front = ONE_PASSWORD;
-      mac.engine.openApp = async (bundleId) => {
-        mac.calls.push({ method: "openApp", args: [bundleId] });
+      mac.engine.openApp = async (app) => {
+        mac.calls.push({ method: "openApp", args: [app.bundleId] });
         mac.screen.front = NOTES;
       };
       const result = await call(client, "open_app", { name: "Notes" });

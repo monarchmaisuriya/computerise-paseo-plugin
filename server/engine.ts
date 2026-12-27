@@ -424,13 +424,15 @@ export class MacEngine {
     return this.script("resolveApp", { name }, appSchema);
   }
 
-  // Opens by bundle id, so the app the policy checked is the app that opens.
-  async openApp(bundleId: string): Promise<void> {
-    requireBundleId(bundleId);
+  // Opens the bundle resolveApp found, by its path, so the app the policy checked is the app that opens;
+  // opening by bundle id would ask Launch Services again, which cannot find an unregistered bundle.
+  async openApp(app: AppInfo): Promise<void> {
+    requireBundleId(app.bundleId);
+    if (!app.path.startsWith("/") || !/\.app\/?$/.test(app.path)) throw new Error(`Expected an absolute .app path, got ${JSON.stringify(app.path)}`);
     try {
-      await this.run("open", ["-b", bundleId], SCRIPT_TIMEOUT_MS);
+      await this.run("open", ["-a", app.path], SCRIPT_TIMEOUT_MS);
     } catch (error) {
-      throw new Error(`Could not open ${bundleId}: ${failureText(error)}`, { cause: error });
+      throw new Error(`Could not open ${app.bundleId}: ${failureText(error)}`, { cause: error });
     }
   }
 
