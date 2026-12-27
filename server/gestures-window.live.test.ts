@@ -51,13 +51,22 @@ describe.skipIf(!live)("scrolling and dragging in a background window by process
       await engine.backgroundGesture(state, { type: "drag", from: start, to: { x: start.x + 80, y: start.y + 64 } });
       ({ area } = await read());
       expect(Number(area.selection!.split(":")[1])).toBeGreaterThan(0);
-      // Stop arriving during a drag: the drag releases the button before its script ends, so a click
-      // afterwards (without a button-up of our own) only places the cursor and selects nothing.
-      ({ state, scroller } = await read());
-      const pending = engine.backgroundGesture(state, { type: "drag", from: start, to: { x: start.x + 200, y: start.y + 160 } });
-      setTimeout(() => engine.interrupt(), 60);
-      await expect(pending).rejects.toThrow(/stopped; Computer use was stopped; dragging stopped after \d+ of 10 steps and the button was released/);
+      // Stop arriving during a drag. The drag starts with no selection, so it is a plain selecting
+      // drag and not a drag of selected text. It must have selected something before it stopped, and
+      // its button must be up: a click afterwards then only places the cursor. With the button still
+      // held, the app would read that click as the end of the drag and extend the selection to it.
       ({ state } = await read());
+      await engine.backgroundClick(state, { x: start.x, y: start.y + 120 }, "left", 1);
+      ({ state, area } = await read());
+      expect(Number(area.selection!.split(":")[1])).toBe(0);
+      const pending = engine.backgroundGesture(state, { type: "drag", from: start, to: { x: start.x + 200, y: start.y + 160 } });
+      setTimeout(() => engine.interrupt(), 120);
+      const stopped = await pending.then(() => "finished", (error: Error) => error.message);
+      const steps = /dragging stopped after (\d+) of 10 steps and the button was released/.exec(stopped);
+      expect(steps, stopped).not.toBeNull();
+      expect(Number(steps![1])).toBeGreaterThan(0);
+      ({ state, area } = await read());
+      expect(Number(area.selection!.split(":")[1])).toBeGreaterThan(0);
       await engine.backgroundClick(state, { x: start.x + 40, y: start.y + 40 }, "left", 1);
       ({ area } = await read());
       expect(Number(area.selection!.split(":")[1])).toBe(0);
