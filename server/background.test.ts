@@ -352,6 +352,16 @@ describe("background accessibility boundary", () => {
       expect(g.posted.at(-1)).toEqual(["mouse", 42, 7, 2, { x: 140, y: 150 }, { x: 40, y: 50 }, 1]);
     });
 
+    it("releases the button where the drag stopped when posting a step fails", () => {
+      const g = gestures(drag);
+      const post = (g.native as unknown as { postMouse: (...args: unknown[]) => void }).postMouse;
+      let sent = 0;
+      Object.assign(g.native, { postMouse: (...args: unknown[]) => { if (args[2] === 6 && ++sent === 5) throw new Error("event source gone"); post(...args); } });
+      expect(g.run).toThrow("event source gone");
+      expect(g.posted.map((p) => p[3])).toEqual([1, 6, 6, 6, 6, 2]);
+      expect(g.posted.at(-1)).toEqual(["mouse", 42, 7, 2, { x: 150, y: 160 }, { x: 50, y: 60 }, 1]);
+    });
+
     it("stops a scroll midway and counts the steps sent", () => {
       let held = false;
       const g = gestures(scroll, { afterPost: () => { held = true; } });

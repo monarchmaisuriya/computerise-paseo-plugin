@@ -135,17 +135,19 @@ function postGestureToWindow(native, input, root, window, before) {
     // Button events are dropped for a window that is not its app's key window, as for clicks.
     if (!native.makeKeyWindow(input.pid, input.windowId)) throw new Error('${NO_INPUT_MARKER}The app did not take the window as its key window; no input was sent');
     native.postMouse(input.pid, input.windowId, 1, screenOf(g.from), g.from, 1);
+    // Once the button is down, every way out of the loop releases it where the drag stopped.
     var last = g.from;
-    for (var s = 1; s <= DRAG_STEPS; s++) {
-      var dragStop = stopReason();
-      if (dragStop) {
-        native.postMouse(input.pid, input.windowId, 2, screenOf(last), last, 1);
-        throw refuse(dragStop, 'dragging stopped after ' + (s - 1) + ' of ' + DRAG_STEPS + ' steps and the button was released');
+    try {
+      for (var s = 1; s <= DRAG_STEPS; s++) {
+        var dragStop = stopReason();
+        if (dragStop) throw refuse(dragStop, 'dragging stopped after ' + (s - 1) + ' of ' + DRAG_STEPS + ' steps and the button was released');
+        var next = { x: g.from.x + (g.to.x - g.from.x) * s / DRAG_STEPS, y: g.from.y + (g.to.y - g.from.y) * s / DRAG_STEPS };
+        native.postMouse(input.pid, input.windowId, 6, screenOf(next), next, 1);
+        last = next;
       }
-      last = { x: g.from.x + (g.to.x - g.from.x) * s / DRAG_STEPS, y: g.from.y + (g.to.y - g.from.y) * s / DRAG_STEPS };
-      native.postMouse(input.pid, input.windowId, 6, screenOf(last), last, 1);
+    } finally {
+      native.postMouse(input.pid, input.windowId, 2, screenOf(last), last, 1);
     }
-    native.postMouse(input.pid, input.windowId, 2, screenOf(g.to), g.to, 1);
   }
   var after = native.status();
   return { accepted: true, foregroundChanged: before.pid !== after.pid, pointerChanged: before.x !== after.x || before.y !== after.y };
