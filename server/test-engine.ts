@@ -72,7 +72,7 @@ export function fakeEngine() {
     scroll: record("scroll"),
     type: record("type"),
     key: record("key"),
-    openApp: record("openApp"),
+    openApp: async (app) => void calls.push({ method: "openApp", args: [app.bundleId, app.path] }),
     onScreenWindows: async () => {
       calls.push({ method: "onScreenWindows", args: [] });
       return screen.windows;

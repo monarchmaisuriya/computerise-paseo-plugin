@@ -213,13 +213,14 @@ describe("passing model text to macOS", () => {
     expect(mac.calls).toHaveLength(0);
   });
 
-  it("opens an app by a validated bundle id only", async () => {
+  it("opens the resolved app bundle by its absolute path, after validating its bundle id", async () => {
     const mac = fakeMac();
     const engine = engineOn(mac);
-    await engine.openApp("com.apple.TextEdit");
-    expect(mac.calls).toEqual([{ file: "open", args: ["-b", "com.apple.TextEdit"] }]);
-    await expect(engine.openApp("x; rm -rf ~")).rejects.toThrow('Expected a bundle id like com.apple.TextEdit, got "x; rm -rf ~"');
-    await expect(engine.openApp("-a")).rejects.toThrow('Expected a bundle id like com.apple.TextEdit, got "-a"');
+    await engine.openApp({ bundleId: "com.apple.TextEdit", path: "/System/Applications/TextEdit.app", within: [] });
+    expect(mac.calls).toEqual([{ file: "open", args: ["-a", "/System/Applications/TextEdit.app"] }]);
+    await expect(engine.openApp({ bundleId: "x; rm -rf ~", path: "/Applications/X.app", within: [] })).rejects.toThrow('Expected a bundle id like com.apple.TextEdit, got "x; rm -rf ~"');
+    await expect(engine.openApp({ bundleId: "dev.test.app", path: "-a", within: [] })).rejects.toThrow('Expected an absolute .app path, got "-a"');
+    await expect(engine.openApp({ bundleId: "dev.test.app", path: "relative/X.app", within: [] })).rejects.toThrow("Expected an absolute .app path");
     expect(mac.calls).toHaveLength(1);
   });
 });

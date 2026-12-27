@@ -67,4 +67,4 @@ Recipes are inert until an authenticated agent runs them. Preview executes no de
 
 ## Paseo access in Bypass
 
-Bypass permits operating all identifiable apps, including Paseo and its permission/approval controls, without app blocks or saved scope. Ask and Automatic keep normal restrictions. Leaving Bypass restores saved rules and withdraws in-flight unauthorized results. Unsupported background capabilities remain unsupported.
+Bypass permits operating all identifiable apps, and exact windows of apps with no bundle id through the window tools, including Paseo and its permission/approval controls, without app blocks or saved scope. Ask and Automatic keep normal restrictions. Leaving Bypass restores saved rules and withdraws in-flight unauthorized results. Unsupported background capabilities remain unsupported.

@@ -37,6 +37,14 @@ describe("the blocklist", () => {
     expect(blockLevel(app(null), defaults, "bypass")).toBe("no-input");
   });
 
+  it("lets Bypass act on an exact window of an app with no bundle id, but never the foreground tools or other modes", () => {
+    expect(blockLevel(app(null), defaults, "bypass", "exact-window")).toBe("none");
+    expect(blockLevel(app(null), defaults, "bypass", "app")).toBe("no-input");
+    expect(blockLevel(app(null), defaults, "auto", "exact-window")).toBe("no-input");
+    expect(blockLevel(app(null), defaults, "ask", "exact-window")).toBe("no-input");
+    expect(blockLevel(app(null), defaults, undefined, "exact-window")).toBe("no-input");
+  });
+
   it("matches built-in blocks without case and covers more terminals and password managers", () => {
     expect(blockLevel(app("dev.warp.warp-stable"), defaults, "auto")).toBe("no-input");
     expect(blockLevel(app("NET.KOVIDGOYAL.KITTY"), defaults, "auto")).toBe("no-input");

@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.25.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.25.1**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -216,7 +216,7 @@ These features do not make inaccessible canvas controls, arbitrary key chords, d
 
 ## Operate Paseo in Bypass
 
-In Bypass mode, Computerise may click, type, press shortcuts, open apps, and use supported background controls in any identifiable app, including Paseo. Ask and Automatic still apply their saved app blocks and scopes.
+In Bypass mode, Computerise may click, type, press shortcuts, open apps, and use supported background controls in any identifiable app, including Paseo. An app macOS reports with no bundle id (for example a test app whose launcher runs its program through `sandbox-exec`) can be operated in Bypass only through the exact-window tools (`read_window`, `act_window`, `act_control`, `type_window`, `click_window`, `scroll_window`, `hover_window`, `drag_window`, `manage_window` and recipes), which are bound to its process launch and window id; foreground `click`, `type` and `key` still refuse it, because they confirm the receiving app by bundle id. Ask and Automatic still apply their saved app blocks and scopes.
 
 Bypass can operate Paseo permission and approval controls, so it is not a self-approval boundary. Use it only for trusted agents. Stop, manual/human-activity pause, cancellation, identity, exclusive control, rate limits, macOS permissions and exact-target checks still apply. App blocks, hidden-app rules and saved scope do not restrict Bypass. Mode is checked again immediately before input; leaving Bypass restores restrictions, refuses queued unauthorized input and interrupts running steps.
 

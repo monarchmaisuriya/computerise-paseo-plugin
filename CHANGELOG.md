@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.25.1] - 2026-12-27
+
+- In Bypass, the exact-window tools (`read_window`, `act_window`, `act_control`, `type_window`, `click_window`, `scroll_window`, `hover_window`, `drag_window`, `manage_window` and recipes) now act on windows of apps macOS reports with no bundle id, such as an app whose launcher runs it through `sandbox-exec`. They are bound to the process launch and window id, not the bundle id. Foreground `click`, `type` and `key` still refuse such apps, and Ask and Automatic are unchanged.
+- `open_app` opens the app bundle it resolved by its path, so an app bundle Launch Services has not registered (for example one in a temporary folder) opens instead of failing.
+- Agents are told that window tools never bring a window forward, so foreground keys still go to the front app; they should use `type_window` for a window they read.
+
 ## [0.25.0] - 2026-12-23
 
 - New `scroll_window`, `hover_window` and `drag_window` tools: scroll, hover and drag with the left button at window-local points of a background window, without bringing it forward or moving the pointer. Off until **Background gestures** is turned on in settings, in every mode including Bypass. They pass the same checks as `click_window`; a drag stays inside one window and releases the button if Escape or a system prompt stops it midway.
