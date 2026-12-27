@@ -96,7 +96,8 @@ function postClickToWindow(native, input, root, window, before) {
 }
 // A wheel, hover or drag gesture at window-local points of the observed window, posted to its process
 // only. Every point must land on that window and not on a password field. A drag that stops after its
-// button-down always posts the button-up.
+// button-down always posts the button-up, including when the plugin asks it to stop (Stop, cancel,
+// deadline): it watches for that request between steps.
 var DRAG_STEPS = 10;
 function postGestureToWindow(native, input, root, window, before) {
   var g = input.gesture, points = g.type === 'drag' ? [g.from, g.to] : [g.point];
@@ -114,6 +115,7 @@ function postGestureToWindow(native, input, root, window, before) {
   // and every fifth after it; Escape is checked before every event.
   var events = 0;
   function stopReason() {
+    if (native.stopRequested && native.stopRequested()) return 'Computer use was stopped';
     if (native.escapeHeld && native.escapeHeld()) return 'You pressed Escape';
     var owner = events++ % 5 === 0 ? native.promptOnScreen(input.promptOwners) : null;
     return owner ? 'A macOS system prompt (' + owner + ') is on screen. Ask the user to answer it' : null;
@@ -323,6 +325,9 @@ var backgroundNative = {
   },
   promptOnScreen: function (owners) { return promptOnScreen(owners); },
   escapeHeld: function () { return escapeHeld(); },
+  // Set by the long-lived script host when the plugin asks the running request to stop; absent when
+  // each script runs in its own osascript.
+  stopRequested: function () { return typeof stopRequested === 'function' && stopRequested(); },
   // The app's focused window and focused control, compared by identity with CFEqual.
   focus: function (pid) {
     var app = $.AXUIElementCreateApplication(pid);

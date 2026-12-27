@@ -556,6 +556,15 @@ describe("background windows", () => {
     expect(mac.calls).toHaveLength(0);
   });
 
+  it("gives a drag a stop grace, so Stop lets it release the button, and nothing else", async () => {
+    const asked: { name: string; options: unknown }[] = [];
+    const scripts = { run: async (name: string, _input: object, _timeout: number, options?: unknown) => { asked.push({ name, options }); return JSON.stringify({ accepted: true, foregroundChanged: false, pointerChanged: false }); } };
+    const engine = new MacEngine({ run: fakeMac().run, scratchDir: tempDir("computerise-engine-"), scripts });
+    await engine.backgroundGesture(state, { type: "drag", from: { x: 1, y: 2 }, to: { x: 3, y: 4 } });
+    await engine.backgroundGesture(state, { type: "scroll", point: { x: 1, y: 2 }, direction: "up", amount: 1 });
+    expect(asked.map((entry) => entry.options)).toEqual([{ stopGraceMs: 500 }, undefined]);
+  });
+
   it("sends a drag with its two window-local points", async () => {
     const mac = fakeMac();
     await engineOn(mac).backgroundGesture(state, { type: "drag", from: { x: 1, y: 2 }, to: { x: 3, y: 4 } });

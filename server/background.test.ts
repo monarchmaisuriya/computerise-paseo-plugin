@@ -352,6 +352,14 @@ describe("background accessibility boundary", () => {
       expect(g.posted.at(-1)).toEqual(["mouse", 42, 7, 2, { x: 140, y: 150 }, { x: 40, y: 50 }, 1]);
     });
 
+    it("releases the button and reports the steps when computer use is stopped during a drag", () => {
+      let stop = false;
+      const g = gestures(drag, { afterPost: (count) => { if (count === 3) stop = true; } });
+      Object.assign(g.native, { stopRequested: () => stop });
+      expect(g.run).toThrow(/^Computer use was stopped; dragging stopped after 2 of 10 steps and the button was released$/);
+      expect(g.posted.at(-1)).toEqual(["mouse", 42, 7, 2, { x: 130, y: 140 }, { x: 30, y: 40 }, 1]);
+    });
+
     it("releases the button where the drag stopped when posting a step fails", () => {
       const g = gestures(drag);
       const post = (g.native as unknown as { postMouse: (...args: unknown[]) => void }).postMouse;

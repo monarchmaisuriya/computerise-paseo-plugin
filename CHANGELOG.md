@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.25.3] - 2026-12-27
+
+- Stop, a mode change, a cancelled call or the time limit no longer leaves a background drag's button held. The script host asks the running drag to stop and gives it 0.5 seconds to release the button and report how many steps ran; only a drag that does not answer in that time is ended without a button-up. Other scripts are still ended at once.
+
 ## [0.25.2] - 2026-12-27
 
 - `drag_window` always releases the button where the drag stopped when posting a step fails partway, not only when Escape or a system prompt stops it. A kill from outside the script (Stop, cancel, timeout) still cannot send it.

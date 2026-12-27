@@ -516,7 +516,12 @@ export function hostProgram(scripts: Record<string, string> = SCRIPTS): string {
     .join("\n");
   return String.raw`
 ObjC.import('Foundation');
-var PROGRAMS = {};
+var PROGRAMS = {}, CURRENT_STOP_FILE = null;
+// True once the plugin asked the running request to stop (Stop, cancel or its deadline). Only requests
+// sent with a stop grace have a file to watch; a program polls this where it must clean up first.
+function stopRequested() {
+  return CURRENT_STOP_FILE !== null && Boolean($.NSFileManager.defaultManager.fileExistsAtPath(CURRENT_STOP_FILE));
+}
 ${programs}
 function send(out, reply) {
   out.writeData($(JSON.stringify(reply) + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
@@ -532,11 +537,13 @@ function run() {
       var request = JSON.parse(buffered.slice(0, end));
       buffered = buffered.slice(end + 1);
       $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.005));
+      CURRENT_STOP_FILE = typeof request.stopFile === 'string' ? request.stopFile : null;
       try {
         send(out, { id: request.id, out: PROGRAMS[request.name]([JSON.stringify(request.input)]) });
       } catch (error) {
         send(out, { id: request.id, error: String(error && error.message ? error.message : error) });
       }
+      CURRENT_STOP_FILE = null;
     }
   }
 }`;
