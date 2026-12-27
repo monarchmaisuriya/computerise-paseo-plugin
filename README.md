@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.25.2**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.25.3**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -172,7 +172,7 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 - **`scroll_window`**, **`hover_window`** and **`drag_window`** scroll by lines, move a virtual pointer, or drag with the left button at window-local points of a background window, without bringing it forward or moving your pointer. They are off until you turn on **Background gestures** in Computerise settings, in every mode including Bypass; this switch is separate from Background clicks. Use `scroll_window` where `act_window` has no scroll action, such as a canvas or a web page.
 - **How it works.** Each event goes to the app's process only (`CGEventPostToPid`) with the window number and window-relative point, through the same undocumented calls as `click_window`. A drag first makes the window its app's key window; scroll and hover do not need it.
 - **Checks.** The same as for clicks: a fresh `read_window`, every point (both ends of a drag) inside the window and on a control of it that is not a password field, the window unchanged, you not active in that app, no system prompt, Escape not held. Escape is checked before every event, system prompts before the first and every fifth. A drag stays inside one window, takes 10 steps, and if Escape or a prompt stops it midway, the button is released at the last point. After the gesture, the front app and pointer are checked unchanged.
-- **Limits.** Tested live on TextEdit, covered by another app's window, on macOS 26: a 20-line scroll took about 0.5 seconds. Hover is covered by unit tests only, and Chromium apps are not tested. If the script is killed during a drag (Stop, a mode change, a timeout), no button-up is sent and the app may treat the button as held until you click in that window.
+- **Limits.** Tested live on TextEdit, covered by another app's window, on macOS 26: a 20-line scroll took about 0.5 seconds. Hover is covered by unit tests only, and Chromium apps are not tested. If Stop, a mode change, a cancelled call or the time limit arrives during a drag, the drag is asked to stop and has 0.5 seconds to release the button where it is before its script is ended; it reports how many steps ran. Only a drag stuck in a single macOS call for longer than that is ended without a button-up.
 
 ### Background typing, Escape, password fields and wider blocks
 

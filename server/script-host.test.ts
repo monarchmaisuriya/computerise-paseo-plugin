@@ -14,6 +14,8 @@ const TEST_SCRIPTS = {
   sleep: "function run(argv) { delay(JSON.parse(argv[0]).seconds); return '{}'; }",
   fail: "function run() { throw new Error('the script gave up'); }",
   crash: "ObjC.import('stdlib'); function run() { $.exit(3); }",
+  // Stands in for a drag: it polls the host's stop request and answers with what it did on the way out.
+  release: "function run() { var t = Date.now() + 5000; while (Date.now() < t) { if (typeof stopRequested === 'function' && stopRequested()) throw new Error('stopped; the button was released'); delay(0.01); } return '{}'; }",
 };
 
 describe.runIf(process.platform === "darwin")("the long-lived script host", () => {
@@ -83,6 +85,31 @@ describe.runIf(process.platform === "darwin")("the long-lived script host", () =
     const long = host.run("sleep", { seconds: 5 }, 10_000);
     setTimeout(() => host.interrupt(), 200);
     await expect(long).rejects.toThrow("Interrupted because computer use was stopped");
+    expect(await host.run("pid", {}, 5_000)).not.toBe(before);
+  });
+
+  it("asks a request that takes a stop grace to stop, reports what it did, and keeps the host", async () => {
+    host = new ScriptHost(TEST_SCRIPTS);
+    const before = await host.run("pid", {}, 5_000);
+    const drag = host.run("release", {}, 10_000, { stopGraceMs: 1_000 });
+    setTimeout(() => host.interrupt(), 200);
+    await expect(drag).rejects.toThrow("Interrupted because computer use was stopped; stopped; the button was released");
+    expect(await host.run("pid", {}, 5_000)).toBe(before);
+  });
+
+  it("asks a request to stop at its deadline before killing the host", async () => {
+    host = new ScriptHost(TEST_SCRIPTS);
+    await expect(host.run("release", {}, 200, { stopGraceMs: 1_000 })).rejects.toThrow("did not answer within 200 ms; stopped; the button was released");
+  });
+
+  it("kills a request that ignores the stop request once its grace runs out", async () => {
+    host = new ScriptHost(TEST_SCRIPTS);
+    const before = await host.run("pid", {}, 5_000);
+    const started = Date.now();
+    const long = host.run("sleep", { seconds: 5 }, 10_000, { stopGraceMs: 300 });
+    setTimeout(() => host.interrupt(), 100);
+    await expect(long).rejects.toThrow("Interrupted because computer use was stopped");
+    expect(Date.now() - started).toBeLessThan(2_000);
     expect(await host.run("pid", {}, 5_000)).not.toBe(before);
   });
 

@@ -10,7 +10,7 @@ import type { ScriptName } from "./engine-scripts";
 import { NO_INPUT_MARKER } from "./background-scripts";
 import { SYSTEM_PROMPT_OWNERS } from "../shared/blocks";
 import { modifierFlags, parseCurrentKeyCombo, parseKeyCombo } from "./keys";
-import { perCallScripts, type ScriptRunner } from "./script-host";
+import { perCallScripts, type RunOptions, type ScriptRunner } from "./script-host";
 import { desktopDisplaySchema, displayAt, layoutKey, requireCoveredSegment, selectDisplay, type DesktopDisplay } from "./displays";
 
 // The only module that touches macOS. Every call runs a fixed program (no shell); model text
@@ -29,6 +29,8 @@ const SCRIPT_TIMEOUT_MS = 10_000;
 const CAPTURE_TIMEOUT_MS = 10_000;
 const MS_PER_TYPED_UNIT = 30;
 const MS_PER_GESTURE_STEP = 150;
+// Time a drag gets, after Stop or its deadline, to release the button before its script is killed.
+const DRAG_STOP_GRACE_MS = 500;
 const MS_PER_KEY_PRESS = 100;
 // The read-back cursor position may differ from the target by rounding.
 const POINTER_TOLERANCE = 1;
@@ -169,10 +171,10 @@ export class MacEngine {
     this.scratchDir = options.scratchDir;
   }
 
-  private async script<T>(name: ScriptName, input: object, schema: z.ZodType<T>, timeoutMs = SCRIPT_TIMEOUT_MS): Promise<T> {
+  private async script<T>(name: ScriptName, input: object, schema: z.ZodType<T>, timeoutMs = SCRIPT_TIMEOUT_MS, options?: RunOptions): Promise<T> {
     let stdout: string;
     try {
-      stdout = await this.scripts.run(name, input, timeoutMs);
+      stdout = await this.scripts.run(name, input, timeoutMs, options);
     } catch (error) {
       const text = failureText(error);
       const marked = text.indexOf(NO_INPUT_MARKER);
@@ -274,7 +276,7 @@ export class MacEngine {
       requireIntIn("scroll amount", gesture.amount, 1, LIMITS.scrollAmount);
       payload = { type: "scroll", point: gesture.point, ...SCROLL_TICK[gesture.direction], ticks: gesture.amount };
     } else payload = gesture;
-    return this.script("background", { kind: "gesture", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, gesture: payload, promptOwners }, backgroundResultSchema, SCRIPT_TIMEOUT_MS + (gesture.type === "scroll" ? gesture.amount : 12) * MS_PER_GESTURE_STEP);
+    return this.script("background", { kind: "gesture", pid: state.window.pid, windowId: state.window.id, identity: state.window, window: state.window, gesture: payload, promptOwners }, backgroundResultSchema, SCRIPT_TIMEOUT_MS + (gesture.type === "scroll" ? gesture.amount : 12) * MS_PER_GESTURE_STEP, gesture.type === "drag" ? { stopGraceMs: DRAG_STOP_GRACE_MS } : undefined);
   }
   backgroundText(state: BackgroundState, element: number, range: number[]): Promise<{ text: string; fingerprint: string | null }> {
     requireIntIn("element", element, 1, state.elements.length);
