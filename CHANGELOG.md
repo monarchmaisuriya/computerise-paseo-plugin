@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.25.2] - 2026-12-27
+
+- `drag_window` always releases the button where the drag stopped when posting a step fails partway, not only when Escape or a system prompt stops it. A kill from outside the script (Stop, cancel, timeout) still cannot send it.
+
 ## [0.25.1] - 2026-12-27
 
 - In Bypass, the exact-window tools (`read_window`, `act_window`, `act_control`, `type_window`, `click_window`, `scroll_window`, `hover_window`, `drag_window`, `manage_window` and recipes) now act on windows of apps macOS reports with no bundle id, such as an app whose launcher runs it through `sandbox-exec`. They are bound to the process launch and window id, not the bundle id. Foreground `click`, `type` and `key` still refuse such apps, and Ask and Automatic are unchanged.
