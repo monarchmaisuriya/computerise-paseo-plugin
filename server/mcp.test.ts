@@ -75,6 +75,7 @@ describe("the computer MCP endpoint", () => {
   let computer: ComputerMcp;
   let panel: PanelState;
   let calls: RateLimiter;
+  let rates: RateLimiter;
   let currentSettings: ReturnType<typeof settingsSchema.parse>;
   let http: Server;
   let port: number;
@@ -96,6 +97,7 @@ describe("the computer MCP endpoint", () => {
     auditPath = join(root, "audit.jsonl");
     panel = new PanelState();
     calls = new RateLimiter(120, 60_000);
+    rates = new RateLimiter(60, 60_000);
     currentSettings = settingsSchema.parse({});
     onSettingsRead = undefined;
     workflows = await WorkflowStore.open(join(root, "workflows.json"));
@@ -107,7 +109,7 @@ describe("the computer MCP endpoint", () => {
       control,
       lease,
       calls,
-      rates: new RateLimiter(60, 60_000),
+      rates,
       failsafe: new Failsafe(),
       approvals,
       scopes,
@@ -694,8 +696,18 @@ describe("the computer MCP endpoint", () => {
     describe("click_window", () => {
       const clicksOn = () => { currentSettings = settingsSchema.parse({ backgroundClicks: true }); };
 
-      it("refuses in every mode while Background clicks is off, before anything is posted", async () => {
+      it("needs no setting in Bypass, and needs it again as soon as Bypass ends", async () => {
         const client = await agent("agent-x", "bypass");
+        await call(client, "read_window");
+        expect(await call(client, "click_window")).toMatchObject({ isError: false, outcome: { input: "sent" } });
+        await control.setMode("agent-x", "auto");
+        await call(client, "read_window");
+        expect(await call(client, "click_window")).toMatchObject({ isError: true, text: expect.stringContaining("Background clicks are off") });
+        expect(mac.calls.filter((entry) => entry.method === "backgroundClick")).toHaveLength(1);
+      });
+
+      it("refuses outside Bypass while Background clicks is off, before anything is posted", async () => {
+        const client = await agent("agent-x", "auto");
         await call(client, "read_window");
         expect(await call(client, "click_window")).toMatchObject({ isError: true, text: expect.stringContaining("Background clicks are off"), outcome: { input: "not_sent" } });
         expect(mac.calls.filter((entry) => entry.method === "backgroundClick")).toEqual([]);
@@ -753,9 +765,18 @@ describe("the computer MCP endpoint", () => {
       const gesturesOn = () => { currentSettings = settingsSchema.parse({ backgroundGestures: true }); };
       const sent = () => mac.calls.filter((entry) => entry.method === "backgroundGesture");
 
-      it("refuses all three in every mode while Background gestures is off, even with Background clicks on", async () => {
-        currentSettings = settingsSchema.parse({ backgroundClicks: true });
+      it("need no setting in Bypass", async () => {
         const client = await agent("agent-x", "bypass");
+        for (const tool of ["scroll_window", "hover_window", "drag_window"]) {
+          await call(client, "read_window");
+          expect(await call(client, tool)).toMatchObject({ isError: false, outcome: { input: "sent" } });
+        }
+        expect(sent()).toHaveLength(3);
+      });
+
+      it("refuses all three outside Bypass while Background gestures is off, even with Background clicks on", async () => {
+        currentSettings = settingsSchema.parse({ backgroundClicks: true });
+        const client = await agent("agent-x", "auto");
         await call(client, "read_window");
         for (const tool of ["scroll_window", "hover_window", "drag_window"]) {
           expect(await call(client, tool)).toMatchObject({ isError: true, text: expect.stringContaining("Background gestures are off"), outcome: { input: "not_sent" } });
@@ -1502,7 +1523,7 @@ describe("the computer MCP endpoint", () => {
       const client = await agent("agent-x", "off");
       const take = vi.spyOn(calls, "take");
       await call(client, "status");
-      expect(take).toHaveBeenCalledWith("agent-x");
+      expect(take).toHaveBeenCalledWith("agent-x", 1);
     });
   });
 
@@ -1639,6 +1660,19 @@ describe("the computer MCP endpoint", () => {
     const refused = await call(client, "screenshot");
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain("Refused: 120 actions in the last minute");
+  });
+
+  it("lets Bypass make five times as many calls and actions a minute, and still stops a runaway loop", async () => {
+    const client = await agent("agent-x", "bypass");
+    for (let i = 0; i < 298; i += 1) rates.take("agent-x", 5);
+    for (let i = 0; i < 596; i += 1) calls.take("agent-x", 5);
+    await call(client, "screenshot");
+    expect((await call(client, "click")).isError).toBe(false);
+    expect((await call(client, "click")).isError).toBe(false);
+    expect(await call(client, "click")).toMatchObject({ isError: true, text: expect.stringContaining("Refused: 300 actions in the last minute") });
+    expect((await call(client, "screenshot")).text).toContain("Refused: 600 actions in the last minute");
+    await control.setMode("agent-x", "auto");
+    expect((await call(client, "screenshot")).text).toContain("Refused: 120 actions in the last minute");
   });
 
   it("refuses input until the agent has a working app", async () => {

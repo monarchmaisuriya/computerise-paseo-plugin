@@ -349,8 +349,8 @@ describe("pointer and keyboard actions", () => {
   it("refuses counts, repeats, and amounts outside their ranges", async () => {
     const engine = engineOn(fakeMac());
     await expect(engine.click({ x: 1, y: 1 }, { button: "left", count: 4, modifiers: [] }, OWNER)).rejects.toThrow("Expected click count 1 to 3, got 4");
-    await expect(engine.key("a", 0, "com.apple.TextEdit")).rejects.toThrow("Expected key repeat 1 to 20, got 0");
-    await expect(engine.scroll({ x: 1, y: 1 }, "up", 21, OWNER)).rejects.toThrow("Expected scroll amount 1 to 20, got 21");
+    await expect(engine.key("a", 0, "com.apple.TextEdit")).rejects.toThrow("Expected key repeat 1 to 100, got 0");
+    await expect(engine.scroll({ x: 1, y: 1 }, "up", 101, OWNER)).rejects.toThrow("Expected scroll amount 1 to 100, got 101");
     await expect(engine.uiSnapshot(42, 401)).rejects.toThrow("Expected max elements 1 to 400, got 401");
   });
 
@@ -552,7 +552,7 @@ describe("background windows", () => {
     const input = scriptInput(mac.calls.find((call) => call.file === "osascript" && scriptName(call.args) === "background")!);
     expect(input).toMatchObject({ kind: "gesture", pid: 42, windowId: 7, window: BACKGROUND_WINDOW, gesture: { type: "scroll", point: { x: 10, y: 20 }, dy: -1, dx: 0, ticks: 4 }, promptOwners: [...SYSTEM_PROMPT_OWNERS] });
     mac.calls.length = 0;
-    expect(() => engine.backgroundGesture(state, { type: "scroll", point: { x: 10, y: 20 }, direction: "up", amount: 21 })).toThrow("scroll amount");
+    expect(() => engine.backgroundGesture(state, { type: "scroll", point: { x: 10, y: 20 }, direction: "up", amount: 101 })).toThrow("scroll amount");
     expect(mac.calls).toHaveLength(0);
   });
 
@@ -563,6 +563,15 @@ describe("background windows", () => {
     await engine.backgroundGesture(state, { type: "drag", from: { x: 1, y: 2 }, to: { x: 3, y: 4 } });
     await engine.backgroundGesture(state, { type: "scroll", point: { x: 1, y: 2 }, direction: "up", amount: 1 });
     expect(asked.map((entry) => entry.options)).toEqual([{ stopGraceMs: 500 }, undefined]);
+  });
+
+  it("scrolls 100 lines in one call, with a deadline that grows with the amount", async () => {
+    const asked: { name: string; input: object; timeoutMs: number }[] = [];
+    const answers = fakeMac();
+    const scripts = { run: async (name: keyof typeof SCRIPTS, input: object, timeoutMs: number) => { asked.push({ name, input, timeoutMs }); return answers.run("osascript", ["-l", "JavaScript", "-e", SCRIPTS[name], JSON.stringify(input)], timeoutMs); } };
+    const engine = new MacEngine({ run: answers.run, scratchDir: tempDir("computerise-engine-"), scripts });
+    await engine.scroll({ x: 10, y: 20 }, "up", 100, { bundleId: "com.apple.TextEdit", within: [] });
+    expect(asked.find((entry) => entry.name === "pointer")).toMatchObject({ input: { action: "scroll", ticks: 100 }, timeoutMs: 25_000 });
   });
 
   it("sends a drag with its two window-local points", async () => {

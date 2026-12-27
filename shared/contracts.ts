@@ -19,11 +19,10 @@ export const settingsSchema = z.object({
   // Fixed, because agents keep the tool server address they were created with. 6790 and 6791 are
   // memorise's on this Mac.
   mcpPort: z.number().int().min(1024).max(65535).default(6797),
-  // click_window posts clicks to a background window through an undocumented macOS call; off until
-  // the user turns it on, in every mode including Bypass.
+  // click_window posts clicks to a background window through an undocumented macOS call. Outside
+  // Bypass it is off until the user turns it on; Bypass needs no setting.
   backgroundClicks: z.boolean().default(false),
-  // scroll_window, hover_window and drag_window post pointer events to a background window through the
-  // same undocumented macOS calls; off until the user turns it on, in every mode including Bypass.
+  // The same for scroll_window, hover_window and drag_window.
   backgroundGestures: z.boolean().default(false),
 });
 export type Settings = z.infer<typeof settingsSchema>;
