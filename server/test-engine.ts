@@ -43,7 +43,7 @@ export function fakeEngine() {
     backgroundGesture: async (...args) => { calls.push({ method: "backgroundGesture", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
     backgroundKeys: async (...args) => { calls.push({ method: "backgroundKeys", args }); return { accepted: true, foregroundChanged: false, pointerChanged: false }; },
     backgroundCapture: async () => ({ jpeg: Buffer.from("jpeg"), width: 300, height: 400 }),
-    humanActivity: async () => ({ pid: 99, idleSeconds: 10 }),
+    humanActivity: async () => ({ pid: 99, idleSeconds: 10, anySeconds: 10 }),
     backgroundText: async () => ({ text: "hello", fingerprint: null }),
     recognizeCapture: async () => ({ cut: false, observations: [] }),
     status: async () => {

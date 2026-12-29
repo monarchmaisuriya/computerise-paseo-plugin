@@ -88,7 +88,7 @@ export function ComputerSettingsScreen({ theme }: PluginSurfaceProps) {
           />
         </SettingsCard>
       </SettingsSection>
-      <SettingsSection title="Blocked apps" info="These built-in and additional app blocks apply outside Bypass. Bypass ignores input blocks, hidden-app rules and app/window restrictions, including terminals, system and credential apps. Saved rules resume when Bypass ends. Stop, pause and the refusal to send input while a macOS password or consent prompt is on screen remain enforced. Password-field values stay redacted, but screenshots may show sensitive visible content.">
+      <SettingsSection title="Blocked apps" info="These built-in and additional app blocks apply outside Bypass. Bypass ignores input blocks, hidden-app rules and app/window restrictions, including terminals, system and credential apps. Saved rules resume when Bypass ends. Stop, pause, Escape twice, and the refusals to send input while you use the mouse or keyboard or while a macOS password or consent prompt is on screen remain enforced. Password-field values stay redacted, but screenshots may show sensitive visible content.">
         <SettingsCard>
           <SettingsInput label="Extra apps with input blocked" hint="Bundle IDs separated by commas or new lines." initialValue={settings.values.extraNoInput.join("\n")} disabled={settings.saving} onChangeText={setNoInput} />
           <SettingsInput label="Extra apps hidden and blocked" hint="Bundle IDs separated by commas or new lines." initialValue={settings.values.extraNoView.join("\n")} disabled={settings.saving} onChangeText={setNoView} />

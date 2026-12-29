@@ -11,7 +11,7 @@ import type { AuditLog } from "./audit";
 import { center, describeChange, describeElement, type ElementTables, type ExpectedElement, matchLive, pickElement } from "./elements";
 import { activeDisplays, type Capture, LIMITS, NoInputError, type MacEngine, type MouseButton, type Point, type Rect, type ScreenStatus, type ScrollDirection, type UiSnapshot, type BackgroundGesture, type AppInfo } from "./engine";
 import { layoutKey, selectDisplay } from "./displays";
-import { canBeGlobalShortcut } from "./keys";
+import { canBeGlobalShortcut, pressesEscape } from "./keys";
 import { type AppRef, blockLevel, type ControlStore, type Failsafe, type InputTarget, type Lease, LeaseHeldError, MODE_RANK, type RateLimiter } from "./policy";
 import type { Seats } from "./seats";
 import { sleep } from "./sleep";
@@ -38,6 +38,12 @@ const SNAPSHOT_ELEMENTS = 200;
 // Below the 55 seconds a client with an unraised limit waits for one call.
 const MAX_WAIT_SECONDS = 30;
 const BYPASS_RATE_FACTOR = 5;
+// Foreground input waits until the user has left the mouse and keyboard alone this long.
+const USER_PAUSE_SECONDS = 2;
+// macOS dates the plugin's own last event slightly after the action that sent it returns.
+const OWN_INPUT_GRACE_MS = 300;
+// The user's hand is still on the mouse just after they click Allow.
+const ANSWER_GRACE_MS = 2_000;
 
 export const OFF_MESSAGE = "Computer use is off for this agent; the user can turn it on with /computer ask";
 const NOT_READY = "Computer use is not ready for this agent yet; try again in a moment";
@@ -95,6 +101,8 @@ export interface ComputerMcpOptions {
   panel?: PanelState;
   settings(): Promise<Settings>;
   agentTitle(agentId: string): Promise<string>;
+  // Wraps an action that presses Escape, so its presses are not taken for the user's Stop.
+  whileSendingEscape?<T>(run: () => Promise<T>): Promise<T>;
   // How often a waiting approval keeps the screen and the client's call alive; tests shorten it.
   waitHeartbeatMs?: number;
   workflows?: WorkflowStore;
@@ -152,6 +160,9 @@ type ActionSpec<A> = {
   scopable?: true;
   // Actions that ask even in auto mode, because no check on the front app can tell where they land.
   alwaysAsks?(args: A): boolean;
+  pressesEscape?(args: A): boolean;
+  // open_app: foreground, but it posts no mouse or keyboard events of its own.
+  postsNoEvents?: boolean;
   target(agentId: string, args: A, working: AppRef | null, planned: Target | null): Promise<Target>;
   describe(args: A, target: Target): string;
   act(args: A, target: Target): Promise<void>;
@@ -536,6 +547,18 @@ export class ComputerMcp {
     return { content: result.content, target: front?.bundleId ?? null };
   }
 
+  private ownInputAt = 0;
+
+  // Foreground input would fight the user for the pointer and keyboard, and the screen the agent chose
+  // its action on may have changed under it. Events up to the plugin's own last input are its own, and
+  // answering the approval card is itself a click.
+  private async requireUserPaused(answeredAt: number): Promise<void> {
+    const { anySeconds } = await this.options.engine.humanActivity();
+    if (!Number.isFinite(anySeconds)) throw new Refusal("Human activity cannot be checked; no input was sent");
+    const expected = Math.max(this.ownInputAt + OWN_INPUT_GRACE_MS, answeredAt + ANSWER_GRACE_MS);
+    if (anySeconds < USER_PAUSE_SECONDS && Date.now() - anySeconds * 1_000 > expected) throw new Refusal("The user is using the mouse or keyboard; no input was sent. Wait a few seconds, then take a new screenshot before acting");
+  }
+
   // turn is the lease turn the action was planned in.
   private async act<A>(agentId: string, mode: Mode, spec: ActionSpec<A>, args: A, settings: Settings, turn: number, { signal, maxWaitMs, progress, epoch, outcome }: CallContext) {
     const { approvals, scopes } = this.options;
@@ -546,6 +569,7 @@ export class ComputerMcp {
     const description = spec.describe(args, planned);
     const shortcut = spec.alwaysAsks?.(args) === true;
     const asks = mode === "ask" || (mode === "auto" && shortcut);
+    let answeredAt = Number.NEGATIVE_INFINITY;
     if (asks && !(spec.scopable && scopes.covers(agentId, planned.apps))) {
       // Planning awaited, so the turn may have ended; a card shown now would outlive it.
       this.requireTurn(agentId, turn);
@@ -565,10 +589,14 @@ export class ComputerMcp {
       if (decision === "cancelled") throw new Refusal("The request was withdrawn before it was answered (Stop, a mode change, the end of the agent's turn, or the client stopped waiting); nothing was done");
       this.requireRunning(agentId);
       this.requireTurn(agentId, turn);
+      answeredAt = Date.now();
       if (decision === "allow-app" && scopeApp) scopes.allow(agentId, scopeApp.bundleId);
     }
     return this.exclusive(async () => {
       this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
+      const foreground = !spec.background && !spec.lifecycle;
+      // Before an app is brought forward, and again right before the input.
+      if (foreground) await this.requireUserPaused(answeredAt);
       if (spec.needsWorkingApp && working !== null) await this.bringForward(working);
       const actual = await spec.target(agentId, args, working, planned);
       if (actual.background) {
@@ -597,6 +625,7 @@ export class ComputerMcp {
       const max = this.options.elements.get(agentId)?.max ?? SNAPSHOT_ELEMENTS;
       const before = spec.background || spec.lifecycle ? null : actual.live && actual.element ? { pid: actual.element.pid, elements: actual.live.elements } : await this.controlsBefore(agentId, executionStatus, executionSettings, max);
       // The read above can take seconds, so everything is checked again right before the input.
+      if (foreground) await this.requireUserPaused(answeredAt);
       const finalSettings = await this.options.settings();
       this.requireInputAllowed(agentId, actual.apps, finalSettings, inputTarget(spec));
       this.requireMayAct(agentId, asks, turn, signal, shortcut, epoch);
@@ -610,7 +639,10 @@ export class ComputerMcp {
       this.nativeOwner.set(agentId, turn);
       if (outcome) outcome.input = "unknown";
       try {
-        await spec.act(args, actual);
+        const act = () => spec.act(args, actual);
+        await (spec.pressesEscape?.(args) && this.options.whileSendingEscape ? this.options.whileSendingEscape(act) : act());
+        // Only after success: input that stopped part way may have stopped because the user took over.
+        if (foreground && !spec.postsNoEvents) this.ownInputAt = Date.now();
         if (outcome) outcome.input = "sent";
       } catch (error) {
         if (outcome && error instanceof NoInputError) outcome.input = "not_sent";
@@ -1400,13 +1432,14 @@ export class ComputerMcp {
     register<{ keys: string; repeat?: number; layout?: "physical-us" | "current" }>(
       "key",
       "Key press",
-      "Press a physical US-layout key combination in the app you are working in: Return, Tab, cmd+s, cmd++ (Command-plus), ctrl+Page_Down, F1-F20, Help or keypad names such as KP_Enter and KP_Add. Shifted symbols add Shift. Use type for Unicode text.",
+      "Press a physical US-layout key combination in the app you are working in: Return, Tab, cmd+s, cmd++ (Command-plus), ctrl+Page_Down, F1-F20, Help or keypad names such as KP_Enter and KP_Add, or punctuation names such as minus, equal, grave, comma and period. Shifted symbols add Shift. Use type for Unicode text.",
       { keys: z.string().min(1).max(50), repeat: z.number().int().min(1).max(LIMITS.keyRepeat).optional(), layout: z.enum(["physical-us", "current"]).optional(), screenshot: screenshotAfter },
       {
         kind: "action",
         needsWorkingApp: true,
         target: keyboardTarget,
         alwaysAsks: ({ keys, layout }) => canBeGlobalShortcut(keys, layout),
+        pressesEscape: ({ keys, layout }) => pressesEscape(keys, layout),
         describe: ({ keys, repeat = 1 }) => `press ${keys}${repeat > 1 ? ` x${repeat}` : ""}`,
         act: ({ keys, repeat = 1, layout }, { apps: [app], allowSecureField }) => allowSecureField ? engine.key(keys, repeat, receiverId(app), app.pid, layout ?? "physical-us", true) : layout === undefined ? engine.key(keys, repeat, receiverId(app), app.pid) : engine.key(keys, repeat, receiverId(app), app.pid, layout),
       },
@@ -1414,6 +1447,7 @@ export class ComputerMcp {
 
     register<{ name: string }>("open_app", "Open app", "Open or switch to an app by name; it becomes the app you are working in.", { name: z.string().min(1).max(200), screenshot: screenshotAfter }, {
       kind: "action",
+      postsNoEvents: true,
       needsWorkingApp: false,
       target: async (_agentId, { name }) => {
         const app = await engine.resolveApp(name);
