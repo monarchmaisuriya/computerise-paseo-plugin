@@ -303,8 +303,10 @@ export class MacEngine {
     }
   }
 
-  humanActivity(): Promise<{ pid: number | null; idleSeconds: number }> {
-    return this.script("humanActivity", {}, z.object({ pid: z.number().nullable(), idleSeconds: z.number() }));
+  // idleSeconds: since the last key, left click or scroll. anySeconds: since any mouse or keyboard
+  // event, pointer moves included. Foreground input the plugin posts counts in both.
+  humanActivity(): Promise<{ pid: number | null; idleSeconds: number; anySeconds: number }> {
+    return this.script("humanActivity", {}, z.object({ pid: z.number().nullable(), idleSeconds: z.number(), anySeconds: z.number() }));
   }
 
   async openPrivacySettings(pane: PrivacyPane): Promise<void> {

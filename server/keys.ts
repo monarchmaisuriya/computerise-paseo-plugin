@@ -28,6 +28,12 @@ const SHIFTED_KEYS = new Map<string, string>([
   ["<", ","], [">", "."], ["?", "/"], ["~", "`"],
 ]);
 
+// Names for punctuation keys, as xdotool spells them without "_".
+const PUNCTUATION_NAMES = new Map<string, string>([
+  ["minus", "-"], ["equal", "="], ["grave", "`"], ["comma", ","], ["period", "."], ["slash", "/"],
+  ["semicolon", ";"], ["apostrophe", "'"], ["backslash", "\\"], ["bracketleft", "["], ["bracketright", "]"],
+]);
+
 // CGEventFlags masks.
 const COMMAND = 0x100000;
 const SHIFT = 0x20000;
@@ -63,7 +69,7 @@ export function parseKeyCombo(combo: string): KeyCombo {
   const literalPlus = trimmed === "+" || trimmed.endsWith("++");
   const parts = literalPlus ? [...(trimmed === "+" ? [] : trimmed.slice(0, -2).split("+")), "+"] : trimmed.split("+");
   const keyName = parts.pop() ?? "";
-  const normalised = normalise(keyName);
+  const normalised = PUNCTUATION_NAMES.get(normalise(keyName)) ?? normalise(keyName);
   // Preserve the literal underscore before normalising xdotool's separators.
   const shifted = SHIFTED_KEYS.get(keyName === "_" ? "_" : normalised);
   const code = KEY_CODES.get(shifted ?? normalised);
@@ -83,9 +89,16 @@ export function parseCurrentKeyCombo(combo: string): { key: string; flags: numbe
   const parts = plus ? [...(trimmed === "+" ? [] : trimmed.slice(0, -2).split("+")), "+"] : trimmed.split("+");
   const key = (parts.pop() ?? "").trim();
   const flags = modifierFlags(parts);
+  if (/^[\u0000-\u001f\u007f]$/.test(key)) throw new Error("A control character is not a key; use its name, such as Escape or Return");
   if ([...key].length === 1) return { key, flags };
   if (normalise(key) === "plus") return { key: "+", flags };
+  const punctuation = PUNCTUATION_NAMES.get(normalise(key));
+  if (punctuation !== undefined) return { key: punctuation, flags };
   const physical = parseKeyCombo([...parts, key].join("+"));
   if (!/^(?:f(?:[1-9]|1\d|20)|kp[a-z0-9]+|return|enter|tab|space|backspace|delete|escape|esc|forwarddelete|home|end|pageup|pagedown|left|right|down|up|help)$/.test(normalise(key))) throw new Error("Current-layout printable keys require one character");
   return { key, flags, code: physical.code };
+}
+
+export function pressesEscape(combo: string, layout: "physical-us" | "current" = "physical-us"): boolean {
+  return (layout === "current" ? parseCurrentKeyCombo(combo) : parseKeyCombo(combo)).code === KEY_CODES.get("escape");
 }

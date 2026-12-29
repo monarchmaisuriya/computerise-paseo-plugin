@@ -21,6 +21,18 @@ describe("reading a key combination", () => {
     expect(parseKeyCombo(combo)).toEqual({ code, flags });
   });
 
+  it.each([
+    ["cmd+minus", 27, 0x100000], ["cmd+grave", 50, 0x100000], ["cmd+equal", 24, 0x100000],
+    ["cmd+comma", 43, 0x100000], ["period", 47, 0], ["slash", 44, 0], ["semicolon", 41, 0],
+    ["apostrophe", 39, 0], ["backslash", 42, 0], ["cmd+bracketleft", 33, 0x100000], ["cmd+bracket_right", 30, 0x100000],
+  ])("accepts the punctuation name in %s", (combo, code, flags) => {
+    expect(parseKeyCombo(combo)).toEqual({ code, flags });
+  });
+
+  it("reads a punctuation name as its character on the current layout", () => {
+    expect(parseCurrentKeyCombo("cmd+minus")).toEqual({ key: "-", flags: 0x100000 });
+  });
+
   it("keeps extended modifier shortcuts subject to Automatic approval", () => {
     expect(canBeGlobalShortcut("cmd++")).toBe(true);
     expect(canBeGlobalShortcut("ctrl+KP_Enter")).toBe(true);
@@ -47,4 +59,8 @@ describe("reading a key combination", () => {
     expect(() => parseKeyCombo("constructor")).toThrow('Unknown key "constructor"');
     expect(() => modifierFlags(["toString"])).toThrow('Unknown modifier "toString"');
   });
+});
+
+it("refuses a control character as a current-layout key, because it would press Escape or Return unnoticed", () => {
+  expect(() => parseCurrentKeyCombo("\u001b")).toThrow("control character");
 });

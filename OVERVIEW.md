@@ -20,7 +20,7 @@ Development display support allows an explicit display ID on screenshot/zoom req
 
 Optional text recognition on screenshots and zooms processes the same authorized image with Apple's local Vision framework. Returned text and image-local bounding boxes go to the model provider with the screenshot; they are observations, not verified controls or actions. Recognition uses a bounded private temporary image, removed after processing, and errors do not retain recognized text. Calls without recognition remain unchanged. Accuracy is not guaranteed and duplicate text is not automatically selected.
 
-Keyboard input supports function keys F1-F20, Help, keypad keys and shifted US ANSI symbols, including Command-plus. Physical shortcuts use the US layout; Unicode text uses the separate typing tool. Automatic mode still asks for Command, Control and Option shortcuts; Bypass does not.
+Keyboard input supports function keys F1-F20, Help, keypad keys, punctuation names such as `minus` and shifted US ANSI symbols, including Command-plus. Physical shortcuts use the US layout; Unicode text uses the separate typing tool. Automatic mode still asks for Command, Control and Option shortcuts; Bypass does not.
 
 Foreground typing and key presses check the observed process before each character or repeated press, including in Bypass. Another process of the same app requires a fresh observation. This is not exact-window keyboard delivery, and process IDs may be reused after exit. Background text-range reads expire after 120 seconds and require the one-agent screen lease; withdrawn or stale reads return no field contents. Inspect uncertain input outcomes before repeating them.
 
@@ -60,6 +60,8 @@ This is accessibility-based background control, not universal event emulation. C
 The Computer panel adds native-window capability inspection and selected-window previews, per-agent app or exact-window grants, pause controls, FIFO queue status, and a validated recipe editor. The expanded tools find controls by semantic properties, wait for conditions, and verify expected outcomes without repeating input. Typed menu/widget actions, bounded control-tree pagination and long-field text ranges expand supported accessibility workflows.
 
 Outside Bypass, scope applies to discovery, reads, previews, input and recipes, and scoped agents cannot use legacy foreground tools. Bypass ignores saved restrictions without deleting them. Human-managed scopes and recipes are stored privately in workflows.json. Unreadable scope denies access outside Bypass; manual pause remains enforced in every mode. Before downgrading to a release without scopes, intentionally remove restrictions or leave the plugin disabled.
+
+Foreground input is refused in every mode while you have used the mouse or keyboard in the last 2 seconds. Pressing Escape twice within a second while an agent holds the screen stops every agent until you resume. A small process reads only the Escape key for this, and only while an agent holds the screen.
 
 Background input conservatively pauses after recent hardware input while the target app is foreground; same-app other-window activity pauses too. No typed content is recorded. Background-window clicks may not be attributable. Manual pause and Stop remain available.
 

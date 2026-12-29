@@ -76,6 +76,7 @@ describe("the computer MCP endpoint", () => {
   let panel: PanelState;
   let calls: RateLimiter;
   let rates: RateLimiter;
+  let ownEscapes: number;
   let currentSettings: ReturnType<typeof settingsSchema.parse>;
   let http: Server;
   let port: number;
@@ -102,7 +103,9 @@ describe("the computer MCP endpoint", () => {
     onSettingsRead = undefined;
     workflows = await WorkflowStore.open(join(root, "workflows.json"));
     audit = new AuditLog(auditPath);
+    ownEscapes = 0;
     computer = new ComputerMcp({
+      whileSendingEscape: (run) => { ownEscapes += 1; return run(); },
       engine: mac.engine,
       tokens,
       seats,
@@ -490,7 +493,7 @@ describe("the computer MCP endpoint", () => {
       const client = await agent("agent-x", "ask");
       const pending = call(client, "manage_window");
       const { row } = await nextRow(1);
-      mac.engine.humanActivity = async () => ({ pid: 42, idleSeconds: 0.1 });
+      mac.engine.humanActivity = async () => ({ pid: 42, idleSeconds: 0.1, anySeconds: 0.1 });
       approvals.answer(row.requestId, "agent-x", true);
       expect(await pending).toMatchObject({ isError: true, text: expect.stringContaining("user is active") });
       expect(mac.calls.filter((entry) => entry.method === "manageWindow")).toEqual([]);
@@ -979,7 +982,7 @@ describe("the computer MCP endpoint", () => {
     it("does not mutate after revocation during activity preparation", async () => {
       const client = await agent("agent-x", "bypass");
       await call(client, "read_window");
-      mac.engine.humanActivity = async () => { computer.revoke("agent-x"); return { pid: 99, idleSeconds: 10 }; };
+      mac.engine.humanActivity = async () => { computer.revoke("agent-x"); return { pid: 99, idleSeconds: 10, anySeconds: 10 }; };
       expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("revoked") });
       expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
     });
@@ -1010,7 +1013,7 @@ describe("the computer MCP endpoint", () => {
     it("pauses background input when the human is active in the same app", async () => {
       const client = await agent("agent-x", "bypass");
       await call(client, "read_window");
-      mac.engine.humanActivity = async () => ({ pid: 42, idleSeconds: 0.1 });
+      mac.engine.humanActivity = async () => ({ pid: 42, idleSeconds: 0.1, anySeconds: 0.1 });
       expect(await call(client, "act_window")).toMatchObject({ isError: true, text: expect.stringContaining("user is active") });
       expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
     });
@@ -1673,6 +1676,83 @@ describe("the computer MCP endpoint", () => {
     expect((await call(client, "screenshot")).text).toContain("Refused: 600 actions in the last minute");
     await control.setMode("agent-x", "auto");
     expect((await call(client, "screenshot")).text).toContain("Refused: 120 actions in the last minute");
+  });
+
+  describe("while the user is using the mouse or keyboard", () => {
+    // Reports the user's last event at a fixed time, as macOS does.
+    const userActedAt = (time: number) => { mac.engine.humanActivity = async () => ({ pid: 99, idleSeconds: 60, anySeconds: (Date.now() - time) / 1_000 }); };
+    const refusal = { isError: true, text: expect.stringContaining("The user is using the mouse or keyboard"), outcome: { input: "not_sent" } };
+    const sent = (...methods: string[]) => mac.calls.filter((entry) => methods.includes(entry.method));
+
+    it("refuses foreground input, in Bypass too, before bringing an app forward", async () => {
+      const client = await agent("agent-x", "bypass");
+      await call(client, "screenshot");
+      userActedAt(Date.now() - 500);
+      mac.screen.front = NOTES;
+      expect(await call(client, "click")).toMatchObject(refusal);
+      expect(sent("click", "activate")).toEqual([]);
+    });
+
+    it("acts again once the user has paused for two seconds", async () => {
+      const client = await agent("agent-x", "auto");
+      await call(client, "screenshot");
+      userActedAt(Date.now() - 2_100);
+      expect((await call(client, "click")).isError).toBe(false);
+    });
+
+    it("refuses when the user starts while the action is being prepared", async () => {
+      const client = await agent("agent-x", "auto");
+      await call(client, "screenshot");
+      const read = mac.engine.uiSnapshot;
+      mac.engine.uiSnapshot = async (...args) => { userActedAt(Date.now()); return read(...args); };
+      expect(await call(client, "click")).toMatchObject(refusal);
+      expect(sent("click")).toEqual([]);
+    });
+
+    it("does not take the agent's own last input for the user's", async () => {
+      const client = await agent("agent-x", "auto");
+      await call(client, "screenshot");
+      const click = mac.engine.click;
+      mac.engine.click = async (...args) => { await click(...args); userActedAt(Date.now()); };
+      expect((await call(client, "click")).isError).toBe(false);
+      expect((await call(client, "click")).isError).toBe(false);
+    });
+
+    it("does not count an action that failed as the agent's own input", async () => {
+      const client = await agent("agent-x", "auto");
+      await call(client, "screenshot");
+      mac.engine.click = async () => { userActedAt(Date.now()); throw new Error("Notes is in front instead of TextEdit"); };
+      expect((await call(client, "click")).isError).toBe(true);
+      expect(await call(client, "click")).toMatchObject(refusal);
+    });
+
+    it("does not count open_app as the agent's own input, because it posts no events", async () => {
+      const client = await agent("agent-x", "bypass");
+      const open = mac.engine.openApp;
+      mac.engine.openApp = async (...args) => { userActedAt(Date.now()); return open(...args); };
+      expect((await call(client, "open_app", { name: "Notes" })).isError).toBe(false);
+      expect(await call(client, "click")).toMatchObject(refusal);
+    });
+
+    it("runs an action the user just allowed, because answering the card is itself a click", async () => {
+      const client = await agent("agent-x", "ask");
+      await call(client, "screenshot");
+      const pending = call(client, "click");
+      const { row } = await nextRow(1);
+      userActedAt(Date.now());
+      approvals.answer(row.requestId, "agent-x", true);
+      expect((await pending).isError).toBe(false);
+    });
+  });
+
+  it("tells the Escape watcher about foreground Escapes the agent presses, and only those (it cannot see type_window)", async () => {
+    const client = await agent("agent-x", "bypass");
+    await call(client, "screenshot");
+    await call(client, "key", { keys: "Escape" });
+    await call(client, "key", { keys: "Return" });
+    await call(client, "read_window");
+    await call(client, "type_window", { pid: 42, window_id: 7, element: 1, keys: "Escape" });
+    expect(ownEscapes).toBe(1);
   });
 
   it("refuses input until the agent has a working app", async () => {

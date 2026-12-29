@@ -9,6 +9,7 @@ import { AuditLog } from "./audit";
 import { ElementTables } from "./elements";
 import { MacEngine, runFile } from "./engine";
 import { SCRIPTS, type ScriptName } from "./engine-scripts";
+import { EscapeTwice, EscapeWatcher } from "./escape-watch";
 import { ComputerMcp, type Engine, mcpServerEntry, SERVER_NAME, TOOL_NAMES } from "./mcp";
 import type { PaseoApi } from "./paseo-types";
 import { ControlStore, Failsafe, Lease, RateLimiter } from "./policy";
@@ -63,11 +64,12 @@ const PROMPT_SECTION = [
   `- ${FOREGROUND_APPROVAL_GUIDANCE}`,
   "- Use find_control for an exact semantic match; ambiguity refuses. Use wait_window/verify_window or act_window expected for bounded read-only outcome checks, not repeated input. read_window can page larger trees and include app menus when scope permits; read_text_range inspects bounded text ranges from a fresh observation under your screen lease. Typed widget/range actions work only when advertised. control_queue can acquire/yield FIFO ownership. Human-managed recipes are listed with list_recipes, reviewed with preview_recipe and executed with run_recipe under your own normal permissions. Stop on partial/unknown recipe outcomes.",
   "- act_control finds one control by selector, optionally scrolls its window's scroll bar to reveal it (reveal.max_scroll_steps), acts once and verifies a required expected condition; each scroll and the action are separate approved inputs and nothing is retried. Every input tool result ends with outcome: {input: not_sent|sent|unknown, verified}; never resend after sent or unknown without reading the window first. stable_samples on wait_window/verify_window/act_control requires that many matching reads in a row. For Chromium/Electron apps with empty trees, read_window/find_control/act_control accept wake_web_content: true.",
+  "- Foreground click, move, drag, scroll, type, key and open_app are refused while the user is using the mouse or keyboard, in every mode. Wait a few seconds, take a new screenshot, then continue; do not repeat the call in a loop.",
   "- Input is refused in every mode while a macOS password, authentication or consent prompt is on screen. Never type into such a prompt; ask the user to answer it, then read again.",
   "- click_window clicks a window-local point (the pixels of preview_window) of a background window you read with read_window or find_control, without taking focus or moving the pointer. Outside Bypass it works only when the user turned on Background clicks in Computerise settings; if refused for that, tell the user instead of falling back to foreground click.",
   "- scroll_window, hover_window and drag_window scroll, hover and drag (left button, inside one window) at window-local points of a background window you read with read_window or find_control, without taking focus or moving the pointer. Use scroll_window where act_window has no scroll action. Outside Bypass they work only when the user turned on Background gestures in Computerise settings; if refused for that, tell the user instead of falling back to foreground scroll or drag.",
   "- read_window and the other window tools never bring a window forward, so foreground key, type and click still go to the app in front. For a window you read, use type_window, act_window and click_window; use manage_window focus or open_app only when the task needs that app in front.",
-  "- type_window types or presses keys into the focused control of a background window without taking focus; the element must be the app's focused control (act_window focus first). Holding Escape stops agent input. Outside Bypass, typing into a focused password field is refused.",
+  "- type_window types or presses keys into the focused control of a background window without taking focus; the element must be the app's focused control (act_window focus first). Holding Escape stops agent input; the user pressing Escape twice stops all computer use until they resume it. Outside Bypass, typing into a focused password field is refused.",
   "- Bypass ignores saved app/window restrictions and app blocks and skips action approvals. Stop, manual pause and human-activity checks still apply, as do cancellation, the screen lease, limits, macOS permissions and target checks. Stale or changed targets require a fresh read. After uncertain input, inspect the result before sending input again. Unsupported background actions remain unsupported; never silently switch to foreground control.",
   PROMPT_SECTION_END,
 ].join("\n");
@@ -98,6 +100,8 @@ interface Runtime {
   panel: PanelState;
   // The long-lived osascript behind the real engine; null when a test supplies its own engine.
   host: ScriptHost<ScriptName> | null;
+  // Null when a test supplies its own engine.
+  escapeWatcher: EscapeWatcher | null;
   // The address agents are given; null when the tool server could not listen.
   port: number | null;
   http: Server | null;
@@ -203,6 +207,16 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     }
   }
 
+  // The user may have pressed Escape twice for another reason, so they are told why agents stopped.
+  async function notifyEscapeStop(): Promise<void> {
+    console.error("[computerise] the user pressed Escape twice; computer use is stopped");
+    try {
+      await server.notifications.send({ title: "Computer use stopped", body: "You pressed Escape twice while an agent was using the screen. Resume it in the Computer panel.", key: "computerise-escape-stop" });
+    } catch (error) {
+      console.error(`[computerise] could not notify about the Escape stop: ${String(error)}`);
+    }
+  }
+
   async function start(): Promise<Runtime> {
     const root = await options.resolveRoot();
     const tokens = new TokenAuthority(await loadTokenSecret(root));
@@ -232,7 +246,15 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     const host = options.makeEngine ? null : new ScriptHost(SCRIPTS);
     const scratchDir = join(root, "tmp");
     const engine = options.makeEngine ? options.makeEngine(scratchDir) : new MacEngine({ run: runFile, scripts: host ?? undefined, scratchDir });
-    const computer = new ComputerMcp({
+    const escape = new EscapeTwice({
+      working: () => lease.holderId() !== null && !control.stopped(),
+      stop: () => {
+        void computer.stopAll().catch((error: unknown) => console.error(`[computerise] Escape twice stopped computer use, but saving it failed: ${String(error)}`));
+        void notifyEscapeStop();
+      },
+    });
+    const computer: ComputerMcp = new ComputerMcp({
+      whileSendingEscape: (run) => escape.whileSending(run),
       engine,
       tokens,
       seats,
@@ -250,7 +272,8 @@ export function contributeComputer(server: PluginServerContext, options: Compute
       agentTitle,
       workflows,
     });
-    const base = { computer, engine, tokens, seats, control, lease, calls, rates, approvals, scopes, elements, panel, host, workflows };
+    const escapeWatcher = options.makeEngine ? null : new EscapeWatcher(() => lease.holderId() !== null && !control.stopped(), () => escape.pressed());
+    const base = { escapeWatcher, computer, engine, tokens, seats, control, lease, calls, rates, approvals, scopes, elements, panel, host, workflows };
     const { mcpPort } = await currentSettings();
     try {
       const http = await computer.listen(mcpPort);
@@ -522,6 +545,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     // Unloading is not a Stop: the open requests are withdrawn and their timers cleared, and nothing
     // is saved, so computer use is on as before when the plugin loads again.
     resolved?.approvals.cancelAll();
+    resolved?.escapeWatcher?.close();
     resolved?.host?.close();
     const http = resolved?.http;
     if (!http) return;

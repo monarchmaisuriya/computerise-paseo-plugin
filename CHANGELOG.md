@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.27.0] - 2026-12-30
+
+- Pressing Escape twice within a second stops all computer use, like Stop, while an agent holds the screen.
+- Foreground input, `open_app` included, is refused while you use the mouse or keyboard, in every mode including Bypass, instead of fighting you for the pointer.
+- `key` and `type_window` accept punctuation names such as `minus`, `grave`, `equal`, `comma` and `period`.
+
 ## [0.26.0] - 2026-12-27
 
 - Menu-bar items can be clicked. macOS draws the menu bar as one window with no app identity, so every click there was refused as "Window Server (unknown app)". The click now belongs to the app whose item is at that point, and that app's blocks apply; a point with no app is still refused. This applies in every mode: Automatic clicks menu-bar items without asking.

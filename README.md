@@ -6,7 +6,7 @@ Requires Paseo 0.21.1 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.26.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.27.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -115,7 +115,7 @@ The panel distinguishes missing permissions from readiness, includes background 
 
 Development `key` calls can opt into `layout: "current"` to resolve a printable shortcut against the active keyboard source. Omitted layout remains `physical-us`. Current mode preserves explicit modifiers and rejects a source change before each repeated event pair. This does not switch input sources or implement input-method composition. Unsupported printable mappings refuse; use `type` for text rather than guessing a physical key. Only read-only resolution has been physically verified on the current source; cross-layout key delivery remains unverified.
 
-`key` supports F1-F20, Help, keypad names (`KP_Enter`, `KP_Add`, `KP_Subtract`, `KP_Multiply`, `KP_Divide`, `KP_Decimal`, `KP_Equal`, `KP_Clear`, `KP_0` through `KP_9`), and shifted US ANSI symbols. Use `cmd++` or `cmd+plus` for Command-plus. These remain physical US-layout key presses; use `type` for Unicode text. Command, Control and Option combinations still require approval in Automatic mode, but not in Bypass.
+`key` supports F1-F20, Help, keypad names (`KP_Enter`, `KP_Add`, `KP_Subtract`, `KP_Multiply`, `KP_Divide`, `KP_Decimal`, `KP_Equal`, `KP_Clear`, `KP_0` through `KP_9`), punctuation names (`minus`, `equal`, `grave`, `comma`, `period`, `slash`, `semicolon`, `apostrophe`, `backslash`, `bracketleft`, `bracketright`), and shifted US ANSI symbols. Use `cmd++` or `cmd+plus` for Command-plus. These remain physical US-layout key presses; use `type` for Unicode text. Command, Control and Option combinations still require approval in Automatic mode, but not in Bypass.
 
 Foreground typing and key presses retain the observed process ID and recheck it before each character or repeated press. A different process of the same app requires a new observation. This does not bind global keyboard input to one window, and process IDs can be reused after a process exits. Background text-range reads share the 120-second observation lifetime and one-agent screen lease; expired or revoked reads return no field text. These checks apply in Bypass too. Inspect uncertain outcomes before repeating input.
 
@@ -181,6 +181,8 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 ### Background typing, Escape, password fields and wider blocks
 
 - **`type_window`** types text, or presses one key combination, into the focused control of a background window, posting keys to that app's process only (`CGEventPostToPid` with a private event source). It never brings the app forward, moves the pointer, or uses global keys. Before every key it checks that the app's focused window and focused control are still the ones in your latest `read_window`, that the control is not a password field, and that Escape is not held; system prompts are checked before the first key and every tenth after it. Use `act_window` with `focus` first when the control is `[focusable]` but not focused. Command, Control and Option shortcuts always ask. Background clicks are a separate tool, `click_window`, described below.
+- **Escape twice stops everything.** Pressing Escape twice within a second while an agent holds the screen does the same as Stop: every agent stops until you resume in the Computer panel. A notification says why. An agent keeps the screen between its actions and while a card waits, so pressing Escape twice for another reason then stops it too. Escapes an agent sends with `key` are ignored, and so are yours while it sends them; one sent by another program counts as yours. A small process reads the state of the Escape key only, and sees no other key. It starts just after an agent takes the screen, so presses in that first moment can be missed.
+- **Your input comes first.** Foreground clicks, pointer moves, drags, scrolls, typing, key presses and `open_app` are refused, in every mode, while you have used the mouse or keyboard in the last 2 seconds. This is checked before an app is brought forward and again right before the input. For 2 seconds after you allow an action on its card, your input does not hold it back. Input you make while a long action is already running does not stop it; hold Escape for that.
 - **Escape stops agent input.** Holding the physical Escape key stops typing, key presses, pointer gestures, background actions and `type_window` before their next event.
 - **Password fields.** Outside Bypass, foreground `type` and `key` are refused while the front app's focused control is a password field.
 - **More built-in blocks.** More terminals (kitty, Alacritty, WezTerm, Hyper, Prompt, Termius, Tabby, Rio, Wave, Warp Preview) and password managers (KeePassXC, Dashlane, LastPass, Enpass, NordPass, RoboForm, Keeper, Proton Pass, Strongbox, older 1Password) are blocked outside Bypass, along with the macOS login window and authorization host, which also stop all input while on screen. Built-in bundle ids now match without regard to case, as Apple documents bundle ids as case-insensitive.
@@ -206,7 +208,7 @@ Restrictions and recipes are stored in private `workflows.json` under Computeris
 
 ### Human priority and fair control
 
-Manual pause blocks an agent even in Bypass. The background path also refuses input when hardware key/click/scroll idle clocks show activity within the last 3 seconds while the target app is foreground. It records no key contents. Same-app other-window activity conservatively pauses too; clicks in background windows cannot always be attributed and may not pause. Unknown activity state refuses input. Existing Stop remains the emergency control.
+Manual pause blocks an agent even in Bypass. Foreground input is refused while you use the mouse or keyboard in any app. The background path also refuses input when hardware key/click/scroll idle clocks show activity within the last 3 seconds while the target app is foreground. It records no key contents. Same-app other-window activity conservatively pauses too; clicks in background windows cannot always be attributed and may not pause. Unknown activity state refuses input. Existing Stop remains the emergency control.
 
 `control_queue` supports acquire, yield, cancel and status. Up to 50 agents wait FIFO, with bounded waits and one owner. Acquiring control never approves an action. Yield, lifecycle end and cancellation invalidate the old operation; uncertain input is never automatically resumed.
 

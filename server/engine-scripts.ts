@@ -455,7 +455,9 @@ ObjC.import('AppKit'); ObjC.import('CoreGraphics');
 function run() {
   var app = $.NSWorkspace.sharedWorkspace.frontmostApplication;
   var idle = Math.min($.CGEventSourceSecondsSinceLastEventType(1, 10), $.CGEventSourceSecondsSinceLastEventType(1, 1), $.CGEventSourceSecondsSinceLastEventType(1, 22));
-  return JSON.stringify({ pid: app.isNil() ? null : app.processIdentifier, idleSeconds: idle });
+  // Right and other button down, pointer moved, left, right and other button dragged, modifier keys.
+  var any = [3, 25, 5, 6, 7, 27, 12].reduce(function (least, type) { return Math.min(least, $.CGEventSourceSecondsSinceLastEventType(1, type)); }, idle);
+  return JSON.stringify({ pid: app.isNil() ? null : app.processIdentifier, idleSeconds: idle, anySeconds: any });
 }`;
 
 const recognizeText = String.raw`
