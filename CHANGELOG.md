@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.28.1] - 2026-12-30
+
+- Fixes the installation. 0.28.0 could not be installed, because one file imported a type from a package that installed plugins do not have. It includes everything listed under 0.28.0.
+
 ## [0.28.0] - 2026-12-30
 
 - Live control: pick a window in the Computer panel, type instructions, and correct them while a Codex agent works. It acts in that window without asking. Its only other tools list or read MCP resources, and none are offered.
