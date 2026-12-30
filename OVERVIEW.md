@@ -8,7 +8,7 @@ New agents start in **Ask before actions**: they can take screenshots and access
 
 ## Setup
 
-Computerise requires Paseo 0.21.1 on macOS. In **System Settings → Privacy & Security**, grant **Screen & System Audio Recording** and **Accessibility** to Paseo. Reopen Paseo after granting screen recording. The Computer panel shows both permissions and can open the matching System Settings pane, ask macOS to show its Accessibility prompt, and check Screen Recording without waiting for an agent's screenshot. No additional software is installed.
+Computerise requires Paseo 0.23.0 on macOS. In **System Settings → Privacy & Security**, grant **Screen & System Audio Recording** and **Accessibility** to Paseo. Reopen Paseo after granting screen recording. The Computer panel shows both permissions and can open the matching System Settings pane, ask macOS to show its Accessibility prompt, and check Screen Recording without waiting for an agent's screenshot. No additional software is installed.
 
 New agents receive the computer tools when they are created. Agents created before the plugin was enabled, or before this version, must be recreated to get every tool. New agents start in ask mode. Agents that had the computer tools before v0.5.0, when the default was off, stay off until you choose a mode, and a child created by an agent that is off starts off. Paseo names a child's parent in the agent's labels; an agent whose labels Paseo does not pass to plugins starts off. Use `/computer auto`, `/computer off`, or `/computer ask` to change one agent's mode, or the Computer button in the workspace header to change every agent in that workspace at once. The Computer panel lists agents without the computer tools as such. If the plugin's saved modes cannot be read, every agent that already has the tools is set to off.
 
@@ -66,6 +66,12 @@ Foreground input is refused in every mode while you have used the mouse or keybo
 Background input conservatively pauses after recent hardware input while the target app is foreground; same-app other-window activity pauses too. No typed content is recorded. Background-window clicks may not be attributable. Manual pause and Stop remain available.
 
 Recipes are inert until an authenticated agent runs them. Preview executes no desktop action. Every step retains normal permissions and approvals; uncertain or failed steps stop without automatic retry. Metadata history is bounded and omits typed text and images. Window previews require Screen Recording and never fall back to full-display capture. No new runtime download, native helper or external service is added.
+
+## Live control
+
+The Live control card starts one Codex agent for one window you pick, on your own Codex plan. It acts in that window without asking, including actions that cannot be undone. The window's text goes to OpenAI and stays in the agent's Paseo chat. A correction cancels actions that have not run before it is delivered.
+
+The agent gets three window tools. Codex starts with its shell, plugins, apps, browser, computer use, subagents, hooks and configured MCP servers switched off, inside the macOS sandbox. Before a session, Computerise starts Codex locally without contacting OpenAI and checks the tools it offers; a session does not start if it finds others. Reloading or disabling Computerise ends the session. It reads Codex's `config.toml` for MCP server names and never changes it.
 
 ## Paseo access in Bypass
 

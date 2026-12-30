@@ -52,6 +52,7 @@ function fakeServer(values: Settings) {
       }),
     },
   };
+  Object.assign(server, { paseo });
   const agent = (id: string) => ({ id, cwd: "/tmp", provider: "claude", workspaceId: "ws-1", parentAgentId: null, title: null });
   const fire = (name: string, event: unknown) => (hooks.get(name) as (event: unknown, context: unknown) => Promise<void>)(event, { paseo });
   return {
@@ -64,8 +65,8 @@ function fakeServer(values: Settings) {
     notifications,
     notify,
     respondToPermission,
-    create: (config: Record<string, unknown>, env?: Record<string, string>) =>
-      (hooks.get("agent.create.before") as (input: unknown, context: unknown) => Promise<{ config: Record<string, any>; env?: Record<string, string> }>)({ request: { config, ...(env ? { env } : {}) } }, { paseo }),
+    create: (config: Record<string, unknown>, env?: Record<string, string>, metadata: Record<string, unknown> = {}) =>
+      (hooks.get("agent.create.before") as (input: unknown, context: unknown) => Promise<{ config: Record<string, any>; env?: Record<string, string> }>)({ request: { config, metadata, ...(env ? { env } : {}) } }, { paseo }),
     // labels: what Paseo 0.14 passes (a child's names its parent); null leaves them out, as the 0.13 types do.
     sessionOpen: (agentId: string, reason: string, env: Record<string, string>, labels: Record<string, string> | null = {}, extra: Record<string, unknown> = {}) =>
       (hooks.get("agent.open.before") as (input: unknown, context: unknown) => Promise<unknown>)(
@@ -73,10 +74,20 @@ function fakeServer(values: Settings) {
         { paseo },
       ),
     permission: (request: Record<string, unknown>) => fire("agent.permission.before", { agent: agent("agent-1"), request }),
-    turnEnded: (id: string) => fire("agent.turn.after", { agent: agent(id), turnId: null, outcome: { kind: "completed" }, timeline: [] }),
+    turnStarted: (id: string, turnId: string) => fire("agent.turn.before", { agent: agent(id), turnId }),
+    turnEnded: (id: string, turnId: string | null = null) => fire("agent.turn.after", { agent: agent(id), turnId, outcome: { kind: "completed" }, timeline: [] }),
     closed: (id: string) => fire("agent.close.after", { agent: agent(id) }),
-    archived: (id: string) => fire("agent.archive.after", { agent: agent(id), archivedAt: "2026-10-25T00:00:00Z" }),
-    call: (name: string, input: unknown) => (rpc.get(name) as (input: unknown, context: unknown) => Promise<any>)(input, { paseo }),
+    archived: (id: string, metadata: Record<string, unknown> = {}) => fire("agent.archive.after", { agent: { ...agent(id), metadata }, archivedAt: "2026-10-25T00:00:00Z" }),
+    // Paseo closes the connection it gives an RPC handler as soon as the handler returns.
+    call: async (name: string, input: unknown) => {
+      let open = true;
+      const scoped = { agents: { list, ref: (agentId: string) => { if (!open) throw new Error("Caller-scoped context.paseo cannot be used after its handler returned"); return paseo.agents.ref(agentId); } } };
+      try {
+        return await (rpc.get(name) as (input: unknown, context: unknown) => Promise<any>)(input, { paseo: scoped });
+      } finally {
+        open = false;
+      }
+    },
   };
 }
 
@@ -89,8 +100,10 @@ describe("computerise server entry", () => {
 
   let cleanup: () => unknown = () => undefined;
   const clients: Client[] = [];
+  const isolation: { problem: string | null } = { problem: null };
 
   afterEach(async () => {
+    isolation.problem = null;
     await Promise.all(clients.splice(0).map((client) => client.close()));
     await cleanup();
     cleanup = () => undefined;
@@ -101,7 +114,7 @@ describe("computerise server entry", () => {
     const mac = fakeEngine();
     const root = under ? join(tempDir("computerise-home-"), under, "computerise") : tempDir("computerise-plugin-");
     prepare(root);
-    cleanup = contributeComputer(fake.server, { resolveRoot: async () => root, platform, makeEngine: () => mac.engine }) as () => unknown;
+    cleanup = contributeComputer(fake.server, { resolveRoot: async () => root, platform, makeEngine: () => mac.engine, makeIsolation: () => ({ check: async () => undefined, wrap: async (port: number) => { if (isolation.problem) throw new Error(isolation.problem); return ["/bin/sh", String(port)]; } }) }) as () => unknown;
     return { ...fake, mac, root };
   }
 
@@ -364,6 +377,49 @@ describe("computerise server entry", () => {
     expect(JSON.parse(readFileSync(join(fake.root, "control.json"), "utf8")).modes).not.toHaveProperty("unequipped");
   });
 
+  describe("for the live agent", () => {
+    const LIVE = { "computerise.live": true };
+    const createLive = async (fake: ReturnType<typeof start>) => {
+      const created = await fake.create({ provider: "codex", cwd: join(fake.root, "workers", "live"), systemPrompt: "Act." }, undefined, LIVE);
+      const opened = await fake.sessionOpen("live-1", "create", created.env ?? {}, {}, { metadata: LIVE });
+      fake.directory.set("live-1", { id: "live-1", workspaceId: "ws-1", title: null });
+      return { created, opened };
+    };
+
+    it("gives it only the window tools, no general note, and Codex's restrictions", async () => {
+      const fake = start();
+      const { created, opened } = await createLive(fake);
+      expect(created.config.systemPrompt).toBe("Act.");
+      expect(created.config.toolPolicy.preapproved.map((ref: { tool: string }) => ref.tool).sort()).toEqual(["act_window", "read_window", "type_window"]);
+      expect(opened).toMatchObject({ wrap: ["/bin/sh", expect.stringMatching(/^[1-9]\d*$/)] });
+      const client = await connect(created);
+      expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(["act_window", "read_window", "type_window"]);
+      expect((await callTool(client, "read_window", { pid: 42, window_id: 7 })).isError).toBe(false);
+    });
+
+    it("restricts it again on every later open, and never opens it without restrictions", async () => {
+      const fake = start();
+      await createLive(fake);
+      expect(await fake.sessionOpen("live-1", "resume", {}, {}, { metadata: LIVE })).toHaveProperty("wrap");
+      isolation.problem = "restrictions are missing";
+      await expect(fake.sessionOpen("live-1", "resume", {}, {}, { metadata: LIVE })).rejects.toThrow("restrictions are missing");
+    });
+
+    it("leaves other agents unwrapped", async () => {
+      const fake = start();
+      const created = await fake.create({ provider: "codex", cwd: "/tmp" });
+      expect(await fake.sessionOpen("agent-x", "create", created.env ?? {})).toBeUndefined();
+    });
+
+    it("removes its saved window limit when it is archived", async () => {
+      const fake = start();
+      await createLive(fake);
+      await fake.call("computer.workflows.manage", { kind: "scope", agentId: "live-1", scope: { apps: ["com.apple.TextEdit"] } });
+      await fake.archived("live-1", LIVE);
+      expect((await fake.call("computer.workflows.manage", { kind: "status" })).scopes).toEqual({});
+    });
+  });
+
   it("revokes an archived agent's token and saved mode", async () => {
     const fake = start();
     const created = await createAgent(fake, "agent-x");
@@ -424,6 +480,18 @@ describe("computerise server entry", () => {
     await fake.call("computer.approval.answer", { requestId: row.data.requestId, agentId: "agent-x", allow: true });
     expect((await pending).isError).toBe(false);
     expect(fake.mac.effects().map((effect) => effect.method)).toEqual(["screenshot", "uiSnapshot", "type", "uiSnapshot"]);
+  });
+
+  it("shows an approval card while the Computer panel is open and polling", async () => {
+    const fake = start();
+    const client = await connect(await createAgent(fake, "agent-x"));
+    await callTool(client, "screenshot");
+    await fake.call("computer.panel.status", {});
+    const clicked = callTool(client, "click", { x: 160, y: 220 });
+    await vi.waitFor(() => expect(fake.appended).toHaveLength(1));
+    await fake.call("computer.approval.answer", { requestId: fake.appended[0].row.id, agentId: "agent-x", allow: true, scope: "once" }).catch(() => undefined);
+    await fake.archived("agent-x");
+    await clicked;
   });
 
   it("notifies once per approval request, naming the chat and opening it on tap", async () => {

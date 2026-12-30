@@ -7,8 +7,9 @@ import { APPROVAL_TIMEOUT_SECONDS } from "../shared/contracts";
 const SECRET_BYTES = 32;
 
 // waitSeconds is how long the agent's MCP client waits for one tool call, when the plugin raised it
-// at creation; without it the client gives up after about a minute.
-const tokenScopeSchema = z.object({ seat: z.string().min(1), waitSeconds: z.number().int().min(1).max(APPROVAL_TIMEOUT_SECONDS.max).optional() });
+// at creation; without it the client gives up after about a minute. live limits the agent to the live
+// agent's window tools.
+const tokenScopeSchema = z.object({ seat: z.string().min(1), live: z.boolean().optional(), waitSeconds: z.number().int().min(1).max(APPROVAL_TIMEOUT_SECONDS.max).optional() });
 export type TokenScope = z.infer<typeof tokenScopeSchema>;
 
 // Copied from memorise's mcp-auth.ts. Paseo saves injected MCP entries with the agent and reuses

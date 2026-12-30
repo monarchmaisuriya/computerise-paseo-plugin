@@ -1755,6 +1755,47 @@ describe("the computer MCP endpoint", () => {
     expect(ownEscapes).toBe(1);
   });
 
+  describe("for the live agent", () => {
+    const connectLive = async () => {
+      const seat = seats.mint();
+      await seats.bind(seat, "live-1");
+      await control.setMode("live-1", "auto");
+      return connect(`Bearer ${tokens.mint({ seat, live: true })}`);
+    };
+
+    it("offers only the three window tools, and refuses every other one", async () => {
+      const client = await connectLive();
+      expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(["act_window", "read_window", "type_window"]);
+      for (const name of TOOL_NAMES.filter((tool) => !["act_window", "read_window", "type_window"].includes(tool))) expect((await call(client, name)).isError, name).toBe(true);
+      expect(mac.calls).toEqual([]);
+    });
+
+    it("acts on a reading taken for it", async () => {
+      const client = await connectLive();
+      computer.adoptReading("live-1", await mac.engine.backgroundRead(mac.screen.backgroundWindows[0]));
+      expect((await call(client, "act_window")).isError).toBe(false);
+    });
+
+    it("refuses calls that arrive during a hold, and forgets the reading", async () => {
+      const client = await connectLive();
+      await call(client, "read_window");
+      computer.hold("live-1");
+      for (const name of ["read_window", "act_window", "type_window"]) expect((await call(client, name)).text).toContain("changed the instruction");
+      computer.lift("live-1");
+      expect((await call(client, "act_window")).text).toContain("Call read_window");
+      expect(mac.calls.filter((entry) => entry.method.startsWith("background"))).toEqual([]);
+    });
+
+    it("refuses an action that was already being prepared when the hold was set", async () => {
+      const client = await connectLive();
+      await call(client, "read_window");
+      const activity = mac.engine.humanActivity;
+      mac.engine.humanActivity = async () => { computer.hold("live-1"); return activity(); };
+      expect(await call(client, "act_window")).toMatchObject({ isError: true, outcome: { input: "not_sent" } });
+      expect(mac.calls.filter((entry) => entry.method === "backgroundAct")).toEqual([]);
+    });
+  });
+
   it("refuses input until the agent has a working app", async () => {
     const client = await agent("agent-x", "auto");
     const result = await call(client, "type");

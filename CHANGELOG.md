@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.28.0] - 2026-12-30
+
+- Live control: pick a window in the Computer panel, type instructions, and correct them while a Codex agent works. It acts in that window without asking. Its only other tools list or read MCP resources, and none are offered.
+- Approval cards appear again while the Computer panel is open. They failed with "Could not ask the user", because the plugin used a connection Paseo had already closed.
+- Requires Paseo 0.23.0.
+
 ## [0.27.0] - 2026-12-30
 
 - Pressing Escape twice within a second stops all computer use, like Stop, while an agent holds the screen.
