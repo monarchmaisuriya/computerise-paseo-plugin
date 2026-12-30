@@ -1,12 +1,12 @@
 <img src="computerise.png" width="160" alt="Computerise logo">
 
-Requires Paseo 0.21.1 or later.
+Requires Paseo 0.23.0 or later.
 
 # Computerise
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.27.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.28.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -34,7 +34,7 @@ Plugins' helper workers, which run in Paseo's `plugin-data/<plugin>/workers` fol
 ## Requirements
 
 - macOS
-- Paseo 0.21.1 or later on the daemon and app
+- Paseo 0.23.0 or later on the daemon and app
 - **Accessibility** permission for Paseo
 - **Screen & System Audio Recording** permission for Paseo
 
@@ -205,6 +205,20 @@ Select a window in the Computer panel and inspect the capabilities actually adve
 For an agent ID, grant only the selected app, grant only that exact process/window, deny all windows, or remove restrictions. Outside Bypass, restricted agents cannot use legacy foreground screenshot/coordinate tools because those cannot honor exact-window boundaries. Bypass ignores saved scope and app blocks; saved rules resume immediately when Bypass ends. A closed/restarted scoped window requires a fresh human grant. Host-user inspection is a human management surface, not execute-as-agent access.
 
 Restrictions and recipes are stored in private `workflows.json` under Computerise plugin data. Missing file is initial unrestricted behavior. Outside Bypass, malformed or unreadable scope permissions deny desktop access; restore a valid backup before reloading. Bypass deliberately ignores application-scope denial, but never manual pause. Concurrent permission writes remain denied until the latest requested update succeeds. Before downgrading to a version without scopes, intentionally remove restrictions with the current version or leave Computerise disabled; an old version cannot enforce them.
+
+### Live control
+
+The **Live control** card in the Computer panel starts one Codex agent for one window you pick. You type instructions, correct them while it works, and end the session there. It needs Codex installed and signed in, uses your Codex plan's fast tier (which uses the allowance quicker), and runs `gpt-6.1-terra`.
+
+- **It acts without asking** in that window, including actions you cannot undo, such as sending or deleting. Command, Control and Option shortcuts still ask. Stop, Escape twice, pause, app blocks and the check for your own activity in the app still apply.
+- **What is sent.** The window's text (up to 200 controls and 20,000 characters with each instruction, more if the agent reads further) goes to OpenAI and stays in the agent's Paseo chat. No screenshots are sent.
+- **Corrections.** Sending while it works first cancels every action that has not run, then interrupts the agent, which reads the window again. An action already being sent may finish. Correct it in the card: a message typed in its chat does not cancel actions first. If a message may not have arrived, the agent's actions stay cancelled until you send again or end the session.
+- **Other tools are off.** Window text can carry instructions aimed at the agent, so it gets only `read_window`, `act_window` and `type_window`. Codex's shell, plugins, apps, browser, computer use, subagents, hooks and your configured MCP servers are switched off for it, and it runs in the macOS sandbox, which blocks other programs and every local port except Computerise's. MCP servers that Paseo or another plugin adds are removed before Codex sees them. Before a session, and again when Codex, its configuration or its MCP servers change, Computerise starts Codex the same way with a local stand-in for the model and reads the tools it offers. If anything else is there, the session does not start and the card names it. The sandbox does not restrict files or Unix sockets; the agent has no tool that opens either. A Codex command or home set for the provider in Paseo is refused if it differs from the one checked. Three Codex tools that only list or read MCP resources remain; Computerise offers no resources. Your Codex sign-in and configuration are not changed.
+- **It ends with the plugin.** Reloading, updating or disabling Computerise ends the session, because nothing would restrict the agent after that. If the plugin process is killed instead, end the session from the card once it is back; do not use the agent's chat while Computerise is off.
+- **Limits.** One session at a time. Moving the mouse while it acts can make a step report an unknown result, and the agent then stops and says so. A dialog that opens as a separate window is out of reach. Apps that draw their own controls may not work. The sandbox command, `sandbox-exec`, is deprecated by Apple, and a Codex update can change its tools; in both cases a session does not start or reopen, rather than running unrestricted.
+- **Measured** on one simple test window through this card's calls: the first action finished in a median of 1.7 to 2.1 seconds in four runs of 10 instructions, and 40 of 40 corrections were followed. Real apps will be slower and less accurate.
+
+To check the installed Codex after an update, run `COMPUTERISE_CODEX_LIVE=1 npx vitest run server/codex-isolation.test.ts`.
 
 ### Human priority and fair control
 

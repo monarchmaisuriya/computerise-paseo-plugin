@@ -1,7 +1,7 @@
 {
   "name": "computerise",
   "private": true,
-  "version": "0.27.0",
+  "version": "0.28.0",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -26,7 +26,7 @@
     "test:gestures-window-live": "COMPUTERISE_GESTURES_WINDOW_LIVE=1 vitest run server/gestures-window.live.test.ts"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.21.1",
+    "@getpaseo/plugin": "0.23.0",
     "@tanstack/react-query": "^5.104.5",
     "@types/node": "^22.20.5",
     "@types/react": "~19.2.0",
@@ -38,7 +38,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "description": "Desktop computer use for any Paseo agent: screenshots, clicks, and typing on the Mac, asking before each input action unless the user changes an agent's mode, with approvals, a lease, a blocklist, and a stop switch."
 }

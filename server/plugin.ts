@@ -9,6 +9,9 @@ import { AuditLog } from "./audit";
 import { ElementTables } from "./elements";
 import { MacEngine, runFile } from "./engine";
 import { SCRIPTS, type ScriptName } from "./engine-scripts";
+import { CodexIsolation } from "./codex-isolation";
+import { LIVE_METADATA_KEY, liveEndRpc, liveSendRpc, liveStartRpc, liveStatusRpc } from "../shared/live";
+import { LIVE_MODEL, LIVE_TOOLS, liveAgents, LiveSessions } from "./live";
 import { EscapeTwice, EscapeWatcher } from "./escape-watch";
 import { ComputerMcp, type Engine, mcpServerEntry, SERVER_NAME, TOOL_NAMES } from "./mcp";
 import type { PaseoApi } from "./paseo-types";
@@ -39,6 +42,7 @@ function clientWait(provider: string, env: Record<string, string>): { env: Recor
 const ACTIONS_PER_MINUTE = 60;
 const CALLS_PER_MINUTE = 120;
 const MINUTE_MS = 60_000;
+const UNLOAD_WAIT_MS = 1_500;
 // Where Paseo records a child agent's parent (getParentAgentIdFromLabels in @getpaseo/protocol,
 // which plugin code cannot import at runtime).
 const PARENT_AGENT_LABEL = "paseo.parent-agent-id";
@@ -102,15 +106,24 @@ interface Runtime {
   host: ScriptHost<ScriptName> | null;
   // Null when a test supplies its own engine.
   escapeWatcher: EscapeWatcher | null;
+  live: LiveSessions;
+  liveFolder: string;
+  isolation: LiveIsolation;
   // The address agents are given; null when the tool server could not listen.
   port: number | null;
   http: Server | null;
+}
+
+interface LiveIsolation {
+  check(): Promise<unknown>;
+  wrap(port: number): Promise<string[]>;
 }
 
 export interface ComputerOptions {
   resolveRoot: () => Promise<string>;
   platform?: NodeJS.Platform;
   makeEngine?: (scratchDir: string) => Engine;
+  makeIsolation?: () => LiveIsolation;
 }
 
 // Whether an agent's folder is another plugin's helper folder, `<plugin-data>/<plugin>/workers`, where
@@ -120,6 +133,10 @@ export function isPluginWorkerCwd(root: string, cwd: string): boolean {
   const pluginData = resolve(dirname(root));
   const parts = relative(pluginData, resolve(cwd)).split(sep);
   return basename(pluginData) === "plugin-data" && parts.length >= 2 && parts[0] !== ".." && !isAbsolute(parts[0]) && parts[1] === "workers";
+}
+
+function isLive(metadata: Readonly<Record<string, unknown>> | null | undefined): boolean {
+  return metadata?.[LIVE_METADATA_KEY] === true;
 }
 
 const ownTools = new Set<string>(TOOL_NAMES);
@@ -179,17 +196,13 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     throw new Error(`The Computerise settings are invalid (${state.error}); the user can fix them in the plugin settings. Nothing was done`);
   }
 
-  // MCP calls arrive outside any hook, so the plugin keeps the latest Paseo handle a hook or RPC
-  // gave it. Every agent passes through a hook (create, or session_open on resume) before it can call.
-  let paseo: PaseoApi | null = null;
+  // The plugin's own connection. The one an RPC handler receives closes when the handler returns, and
+  // tool calls, approval cards and live deliveries outlast it.
+  const { paseo } = server;
   // Provider -> this plugin's tools its Paseo tool policy blocks, as of that provider's latest open.
   const policyBlocked = new Map<string, string[]>();
-  const remember = (api: PaseoApi) => {
-    paseo = api;
-  };
 
   async function agentTitle(agentId: string): Promise<string> {
-    if (!paseo) return agentId;
     const handle = paseo.agents.ref(agentId);
     await handle.refresh().catch((error: unknown) => console.error(`[computerise] could not read the title of agent ${agentId}: ${String(error)}`));
     return handle.current()?.title ?? agentId;
@@ -232,7 +245,6 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     const approvals = new Approvals(
       {
         show: async (agentId, rowId, row) => {
-          if (!paseo) throw new Error("Paseo has not connected to the plugin yet");
           await paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: rowId, kind: APPROVAL_ROW_KIND, version: 1, data: row });
           if (row.status === "pending") void notifyWaiting(agentId, row);
         },
@@ -253,6 +265,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
         void notifyEscapeStop();
       },
     });
+    const audit = new AuditLog(join(root, "audit.jsonl"));
     const computer: ComputerMcp = new ComputerMcp({
       whileSendingEscape: (run) => escape.whileSending(run),
       engine,
@@ -266,14 +279,25 @@ export function contributeComputer(server: PluginServerContext, options: Compute
       approvals,
       scopes,
       elements,
-      audit: new AuditLog(join(root, "audit.jsonl")),
+      audit,
       panel,
       settings: toolSettings,
       agentTitle,
       workflows,
     });
     const escapeWatcher = options.makeEngine ? null : new EscapeWatcher(() => lease.holderId() !== null && !control.stopped(), () => escape.pressed());
-    const base = { escapeWatcher, computer, engine, tokens, seats, control, lease, calls, rates, approvals, scopes, elements, panel, host, workflows };
+    const liveFolder = join(root, "workers", "live");
+    const isolation = options.makeIsolation?.() ?? new CodexIsolation({ root, cwd: liveFolder, model: LIVE_MODEL, server: SERVER_NAME, tools: LIVE_TOOLS });
+    const live = new LiveSessions({
+      engine, control, workflows, lease, computer,
+      settings: toolSettings,
+      equipped: (agentId) => seats.agents().includes(agentId),
+      checkTools: async () => void (await isolation.check()),
+      statePath: join(root, "live.json"),
+      cwd: liveFolder,
+      log: (agentId, target, what) => audit.record({ agentId, tool: `live_${what}`, target, outcome: "ok" }).catch((error: unknown) => console.error(`[computerise] could not log live_${what}: ${String(error)}`)),
+    });
+    const base = { live, liveFolder, isolation, escapeWatcher, computer, engine, tokens, seats, control, lease, calls, rates, approvals, scopes, elements, panel, host, workflows };
     const { mcpPort } = await currentSettings();
     try {
       const http = await computer.listen(mcpPort);
@@ -297,8 +321,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   }
 
   // Always drop what a parent agent passed down, so a child never acts with its parent's seat.
-  server.addHook("agent.create.before", async ({ request }, { paseo: api }) => {
-    remember(api);
+  server.addHook("agent.create.before", async ({ request }) => {
     const { config } = request;
     const mcpServers = Object.fromEntries(Object.entries(config.mcpServers ?? {}).filter(([name]) => name !== SERVER_NAME));
     const preapproved = (config.toolPolicy?.preapproved ?? []).filter((ref) => ref.kind !== "mcp" || ref.server !== SERVER_NAME);
@@ -307,21 +330,22 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     if (!runtime) return { ...request, env, config: stripped };
     // Other plugins' helper workers (summaries, memory capture) never use the screen: the tools and their
     // instructions would only add to every one of their calls.
-    if (isPluginWorkerCwd(await options.resolveRoot(), config.cwd)) return { ...request, env, config: stripped };
+    const live = isLive(request.metadata);
+    if (!live && isPluginWorkerCwd(await options.resolveRoot(), config.cwd)) return { ...request, env, config: stripped };
     // Computer use is an addition to an agent; failing to prepare it must not block the agent.
     try {
       const { tokens, seats, port } = await runtime;
       if (port === null) return { ...request, env, config: stripped };
       const seat = seats.mint();
-      const ownTools = TOOL_NAMES.map((tool) => ({ kind: "mcp" as const, server: SERVER_NAME, tool }));
+      const ownTools = (live ? LIVE_TOOLS : TOOL_NAMES).map((tool) => ({ kind: "mcp" as const, server: SERVER_NAME, tool }));
       const wait = clientWait(config.provider, env);
       return {
         ...request,
         env: { ...env, ...wait.env, [SEAT_ENV]: seat },
         config: {
           ...stripped,
-          systemPrompt: withSection(stripped.systemPrompt),
-          mcpServers: { ...mcpServers, ...mcpServerEntry(port, tokens.mint({ seat, ...(wait.waitSeconds === undefined ? {} : { waitSeconds: wait.waitSeconds }) })) },
+          systemPrompt: live ? stripped.systemPrompt : withSection(stripped.systemPrompt),
+          mcpServers: { ...mcpServers, ...mcpServerEntry(port, tokens.mint({ seat, ...(live ? { live } : {}), ...(wait.waitSeconds === undefined ? {} : { waitSeconds: wait.waitSeconds }) })) },
           toolPolicy: { ...stripped.toolPolicy, preapproved: [...preapproved, ...ownTools] },
         },
       };
@@ -345,8 +369,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
 
   // The seat set at creation reaches session_open only when reason is "create" (checked in the spike).
   // The mode is saved before the seat is bound, so the agent's first call already sees it.
-  server.addHook("agent.open.before", async ({ request }, { paseo: api }) => {
-    remember(api);
+  server.addHook("agent.open.before", async ({ request }) => {
     const capabilities = request.capabilities as OpenCapabilities | undefined;
     if (capabilities) {
       const blocked = policyBlockedTools(capabilities.disabledTools);
@@ -355,7 +378,14 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     }
     const seat = request.env[SEAT_ENV];
     if (!runtime) return;
-    const { seats, control } = await runtime;
+    const { seats, control, isolation, port } = await runtime;
+    if (isLive(request.metadata)) {
+      // A throw fails the open, so a live agent never runs without its restrictions.
+      if (port === null) throw new Error("Computerise's tool server is not running, so the live agent cannot start");
+      const wrap = await isolation.wrap(port) as [string, ...string[]];
+      if (request.reason === "create" && seat) await seats.bind(seat, request.agentId);
+      return { ...request, wrap };
+    }
     if (request.reason !== "create") {
       if (request.purpose === "history" || !seats.agents().includes(request.agentId) || !canTakeApprovalGuidance(capabilities)) return;
       return { ...request, appendSystemPrompt: [...(request.appendSystemPrompt ?? []).filter((text) => text !== FOREGROUND_APPROVAL_GUIDANCE), FOREGROUND_APPROVAL_GUIDANCE] };
@@ -374,7 +404,6 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   // The plugin asks the user itself in ask mode, so the CLI's own prompt for these tools would ask
   // twice.
   server.addHook("agent.permission.before", async ({ agent, request }, { paseo: api }) => {
-    remember(api);
     if (!runtime) return;
     const tool = requestedTool(request);
     const ours = tool !== null && tool.server === SERVER_NAME && (tool.tool === null || ownTools.has(tool.tool));
@@ -382,8 +411,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     await api.agents.ref(agent.id).respondToPermission({ requestId: request.id, response: { behavior: "allow" } });
   });
 
-  const releaseLease = async ({ agent }: { agent: { id: string } }, { paseo: api }: { paseo: PaseoApi }) => {
-    remember(api);
+  const releaseLease = async ({ agent }: { agent: { id: string } }) => {
     if (!runtime) return;
     const { lease, scopes, approvals, computer } = await runtime;
     computer.revoke(agent.id);
@@ -392,17 +420,23 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     lease.release(agent.id);
     scopes.clear(agent.id);
   };
-  server.addHook("agent.turn.after", releaseLease);
+  server.addHook("agent.turn.before", async ({ agent, turnId }) => {
+    if (runtime) (await runtime).live.turnStarted(agent.id, turnId);
+  });
+  server.addHook("agent.turn.after", async (event) => {
+    if (runtime && (await runtime).live.turnEnded(event.agent.id, event.turnId) === "older") return;
+    await releaseLease(event);
+  });
   // Element numbers outlive a turn, because every element action re-checks its control; they do
   // not outlive the agent.
-  server.addHook("agent.close.after", async (event, context) => {
-    await releaseLease(event, context);
+  server.addHook("agent.close.after", async (event) => {
+    await releaseLease(event);
     if (runtime) (await runtime).elements.clear(event.agent.id);
   });
-  server.addHook("agent.archive.after", async ({ agent }, { paseo: api }) => {
-    remember(api);
+  server.addHook("agent.archive.after", async ({ agent }) => {
     if (!runtime) return;
-    const { lease, calls, rates, seats, control, scopes, elements, approvals, computer } = await runtime;
+    const { lease, calls, rates, seats, control, scopes, elements, approvals, computer, live, workflows } = await runtime;
+    live.forget(agent.id);
     computer.forget(agent.id);
     approvals.cancelFor(agent.id);
     lease.release(agent.id);
@@ -412,10 +446,27 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     rates.release(agent.id);
     await seats.revokeAgent(agent.id);
     await control.removeAgent(agent.id);
+    if (isLive(agent.metadata)) await workflows.setScope(agent.id, null);
   });
 
-  server.handle(setModeRpc, async ({ agentId, mode }, { paseo: api }) => {
-    remember(api);
+  server.handle(liveStatusRpc, async () => {
+    const { live, liveFolder } = await requireRuntime();
+    return live.status(liveAgents(paseo, liveFolder));
+  });
+  server.handle(liveStartRpc, async (input) => {
+    const { live, liveFolder } = await requireRuntime();
+    return live.start(liveAgents(paseo, liveFolder), input);
+  });
+  server.handle(liveSendRpc, async ({ agentId, instruction }) => {
+    const { live, liveFolder } = await requireRuntime();
+    return live.send(liveAgents(paseo, liveFolder), agentId, instruction);
+  });
+  server.handle(liveEndRpc, async ({ agentId }) => {
+    const { live, liveFolder } = await requireRuntime();
+    return live.end(liveAgents(paseo, liveFolder), agentId);
+  });
+
+  server.handle(setModeRpc, async ({ agentId, mode }) => {
     const { computer, seats } = await requireRuntime();
     // A chat without a seat has no computer tools, so a saved mode would only grow control.json.
     if (!seats.agents().includes(agentId)) throw new Error("This chat has no computer tools; start a new chat to use them");
@@ -425,7 +476,6 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   });
 
   server.handle(setReviewedModesRpc, async ({ workspaceId, mode, chats }, { paseo: api }) => {
-    remember(api);
     const { computer, control, seats, panel } = await requireRuntime();
     const results = await computer.setReviewedModes(chats, mode, async () => {
       const members = new Set<string>();
@@ -445,8 +495,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     return { results };
   });
 
-  server.handle(workflowManageRpc, async (input, { paseo: api }) => {
-    remember(api);
+  server.handle(workflowManageRpc, async (input) => {
     const { workflows, computer, lease, panel } = await requireRuntime();
     if (input.kind === "scope" || input.kind === "pause") {
       computer.revoke(input.agentId);
@@ -459,14 +508,12 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     else if (input.kind === "recipe-delete") await workflows.deleteRecipe(input.id);
     return { ...workflows.snapshot(), holder: lease.holderId(), queue: lease.queue() };
   });
-  server.handle(listWindowsRpc, async (_input, { paseo: api }) => {
-    remember(api);
+  server.handle(listWindowsRpc, async () => {
     const { engine } = await requireRuntime();
     const current = await toolSettings();
-    return (await engine.backgroundWindows()).filter((window) => blockLevel(window, current) !== "no-view").map(({ pid, id, name, title, bundleId, instance }) => ({ pid, id, name, title, bundleId, instance }));
+    return (await engine.backgroundWindows()).filter((window) => blockLevel(window, current) !== "no-view").map((window) => ({ pid: window.pid, id: window.id, name: window.name, title: window.title, bundleId: window.bundleId, instance: window.instance, controllable: window.bundleId !== null && blockLevel(window, current) === "none" }));
   });
-  server.handle(inspectWindowRpc, async (input, { paseo: api }) => {
-    remember(api);
+  server.handle(inspectWindowRpc, async (input) => {
     const { engine } = await requireRuntime();
     const window = (await engine.backgroundWindows()).find((window) => window.pid === input.pid && window.id === input.id);
     if (!window || blockLevel(window, await toolSettings()) === "no-view") throw new Error("The selected window is unavailable or blocked from view");
@@ -478,8 +525,7 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     return { name: window.name, title: window.title, controls: state.elements.length, capabilities, ...(shot ? { jpegBase64: shot.jpeg.toString("base64"), width: shot.width, height: shot.height } : {}) };
   });
 
-  server.handle(statusRpc, async (_input, { paseo: api }) => {
-    remember(api);
+  server.handle(statusRpc, async () => {
     const { control, lease, seats } = await requireRuntime();
     return { stopped: control.stopped(), modes: effectiveModes(seats, control), holder: lease.holderId() };
   });
@@ -495,24 +541,20 @@ export function contributeComputer(server: PluginServerContext, options: Compute
   }
 
   // Answers without the runtime, so the settings screen shows the note on any platform.
-  server.handle(toolPolicyRpc, async (_input, { paseo: api }) => {
-    remember(api);
+  server.handle(toolPolicyRpc, async () => {
     return { blocked: [...policyBlocked].sort(([a], [b]) => a.localeCompare(b)).map(([provider, tools]) => ({ provider, tools })) };
   });
 
-  server.handle(panelStatusRpc, async (_input, { paseo: api }) => {
-    remember(api);
+  server.handle(panelStatusRpc, async () => {
     const { control, lease, approvals, panel, seats } = await requireRuntime();
     return { stopped: control.stopped(), modes: effectiveModes(seats, control), holder: lease.holderId(), pending: approvals.listPending(), ...panel.snapshot() };
   });
 
-  server.handle(panelHealthRpc, async (_input, { paseo: api }) => {
-    remember(api);
+  server.handle(panelHealthRpc, async () => {
     return health((await requireRuntime()).engine);
   });
 
-  server.handle(permissionActionRpc, async ({ action }, { paseo: api }) => {
-    remember(api);
+  server.handle(permissionActionRpc, async ({ action }) => {
     const { engine } = await requireRuntime();
     if (action === "open-accessibility-settings") await engine.openPrivacySettings("accessibility");
     else if (action === "open-screen-recording-settings") await engine.openPrivacySettings("screen-recording");
@@ -521,19 +563,16 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     return health(engine);
   });
 
-  server.handle(panelScreenshotRpc, async ({ id }, { paseo: api }) => {
-    remember(api);
+  server.handle(panelScreenshotRpc, async ({ id }) => {
     return (await requireRuntime()).panel.image(id);
   });
 
-  server.handle(answerApprovalRpc, async ({ requestId, agentId, allow, scope }, { paseo: api }) => {
-    remember(api);
+  server.handle(answerApprovalRpc, async ({ requestId, agentId, allow, scope }) => {
     (await requireRuntime()).approvals.answer(requestId, agentId, allow, scope);
     return { answered: true as const };
   });
 
-  server.handle(setStopRpc, async ({ stopped }, { paseo: api }) => {
-    remember(api);
+  server.handle(setStopRpc, async ({ stopped }) => {
     const { computer, control } = await requireRuntime();
     if (stopped) await computer.stopAll();
     else await control.setStopped(false);
@@ -545,6 +584,11 @@ export function contributeComputer(server: PluginServerContext, options: Compute
     // Unloading is not a Stop: the open requests are withdrawn and their timers cleared, and nothing
     // is saved, so computer use is on as before when the plugin loads again.
     resolved?.approvals.cancelAll();
+    // Paseo waits 2 seconds for an unloading plugin.
+    if (resolved) {
+      const closing = resolved.live.close(liveAgents(paseo, resolved.liveFolder)).catch((error: unknown) => console.error(`[computerise] could not end the live session while unloading: ${String(error)}`));
+      await Promise.race([closing, new Promise((resolve) => setTimeout(resolve, UNLOAD_WAIT_MS).unref())]);
+    }
     resolved?.escapeWatcher?.close();
     resolved?.host?.close();
     const http = resolved?.http;

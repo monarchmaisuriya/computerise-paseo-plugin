@@ -16,6 +16,7 @@ import { type AppRef, blockLevel, type ControlStore, type Failsafe, type InputTa
 import type { Seats } from "./seats";
 import { sleep } from "./sleep";
 import type { TokenAuthority, TokenScope } from "./tokens";
+import { LIVE_TOOLS } from "./live";
 import type { PanelState } from "./panel-state";
 import { PLUGIN_VERSION } from "./version";
 import { backgroundActionSchema, controlChanges, describeBackground, newTexts, windowOperationSchema, type WindowOperation, type BackgroundAction, type BackgroundState, type BackgroundWindow } from "./background";
@@ -290,6 +291,23 @@ export class ComputerMcp {
     }
     return state;
   }
+  // While an agent is held, every call it makes is refused. Revoking alone would only end the calls
+  // already here, and its client may still send more that it chose before the user's correction.
+  private readonly held = new Set<string>();
+  hold(agentId: string): void {
+    this.held.add(agentId);
+    this.revoke(agentId);
+  }
+  lift(agentId: string): void {
+    this.held.delete(agentId);
+  }
+
+  // A reading taken for the agent, so it can act on it without a call of its own.
+  adoptReading(agentId: string, state: BackgroundState): void {
+    this.backgroundStates.set(agentId, state);
+    this.backgroundReadAt.set(agentId, Date.now());
+  }
+
   revoke(agentId: string): void {
     this.observedLayouts.delete(agentId);
     this.operationEpochs.set(agentId, ++this.lastEpoch);
@@ -306,6 +324,7 @@ export class ComputerMcp {
   // an epoch the agent no longer has.
   forget(agentId: string): void {
     this.revoke(agentId);
+    this.held.delete(agentId);
     this.operationEpochs.delete(agentId);
   }
 
@@ -818,6 +837,7 @@ export class ComputerMcp {
     try {
       agentId = seats.agentFor(seat);
       if (agentId === null) throw new Refusal(NOT_READY);
+      if (this.held.has(agentId)) throw new Refusal("The user changed the instruction; this action was cancelled");
       const epoch = this.epochOf(agentId);
       if (context.epoch === undefined) context = { ...context, epoch };
       else if (context.epoch !== epoch) throw new Refusal("This operation was revoked; start a new request");
@@ -849,13 +869,14 @@ export class ComputerMcp {
     }
   }
 
-  private buildServer({ seat, waitSeconds = UNRAISED_CLIENT_WAIT_SECONDS }: TokenScope): McpServer {
+  private buildServer({ seat, live, waitSeconds = UNRAISED_CLIENT_WAIT_SECONDS }: TokenScope): McpServer {
     const { engine, lease, failsafe } = this.options;
     const mcp = new McpServer({ name: SERVER_NAME, version: PLUGIN_VERSION });
     const definitions = new Map<string, ToolSpec<any>>();
     // Annotations are hints for clients; the pipeline above is what enforces the rules.
     const register = <A>(name: (typeof TOOL_NAMES)[number], title: string, description: string, inputSchema: z.ZodRawShape, spec: ToolSpec<A>) => {
       definitions.set(name, spec);
+      if (live && !(LIVE_TOOLS as readonly string[]).includes(name)) return;
       mcp.registerTool(name, { title, description, inputSchema, annotations: { readOnlyHint: spec.kind !== "action" && !(spec.kind === "pause" && spec.sendsInput) && name !== "run_recipe" } }, async (args: unknown, extra: RequestHandlerExtra<ServerRequest, ServerNotification>) => {
         const key = runningKey(seat, extra.requestId);
         const cancel = new AbortController();

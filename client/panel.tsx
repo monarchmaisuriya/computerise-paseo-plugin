@@ -8,6 +8,7 @@ import { errorText } from "./errors";
 import { fontSize } from "./font-size";
 import { readiness } from "./panel-state";
 import { listComputerAgents } from "./agents";
+import { LiveCard } from "./live-card";
 import { WorkflowsPanel } from "./workflows-panel";
 import { useState } from "react";
 
@@ -101,6 +102,7 @@ export function ComputerPanel(props: PluginWorkspacePanelProps) {
         </View>
       </View>
 
+      <LiveCard {...props} stopped={data.stopped} />
       <WorkflowsPanel key={`${privacyEpoch}:${data.stopped}`} {...props} onPrivacyChange={clearPreviews} />
       <View style={styles.card}>
         <Text style={styles.heading}>Agent permissions</Text>
