@@ -6,7 +6,7 @@ Requires Paseo 0.23.0 or later.
 
 Computer use for any Paseo agent on macOS. Computerise gives Claude, Codex, OpenCode, and other MCP-capable agents tools to see and control the Mac running the Paseo daemon.
 
-Current release: **v0.28.1**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
+Current release: **v0.29.0**. Computerise follows [Semantic Versioning](https://semver.org/); while the API is pre-1.0, minor releases may intentionally tighten configuration contracts.
 
 ## What it provides
 
@@ -26,7 +26,7 @@ Current release: **v0.28.1**. Computerise follows [Semantic Versioning](https://
 - A one-agent-at-a-time screen lease
 - Outside Bypass, built-in app blocks and inherited helper-app blocks; Bypass grants unrestricted app access
 - Global Stop and Resume controls
-- Accessibility, Screen Recording, and engine health in the Computer panel, with buttons to open the matching System Settings pane, ask macOS for the Accessibility prompt, and check Screen Recording
+- Accessibility, Screen Recording, and engine health in the Computer panel (**Tools > Mac permissions**, and at the top when one is missing), with buttons to open the matching System Settings pane, ask macOS for the Accessibility prompt, and check Screen Recording
 - Audit logging that records typed character counts, never typed text
 
 Plugins' helper workers, which run in Paseo's `plugin-data/<plugin>/workers` folders (summaries, memory capture), get no computer tools or note: they never use the screen. Quick Chats and other chats keep them.
@@ -101,7 +101,7 @@ shared/           -> validated contracts and blocklist data
 
 ## Bypass approvals
 
-Choose **Bypass approvals** in the Computer panel or workspace header, or use `/computer bypass`. No input action asks for approval, including Command, Control, and Option shortcuts. Automatic mode still asks for those shortcuts. Bypass is never the default and normal mode cycling never enters it.
+Choose **Bypass** on an agent in the Computer panel and confirm the warning, choose **Bypass approvals** in the workspace header, or use `/computer bypass`. No input action asks for approval, including Command, Control, and Option shortcuts. Automatic mode still asks for those shortcuts. Bypass is never the default and normal mode cycling never enters it.
 
 In Bypass, background clicks and gestures work without their settings switches, and an agent may make 300 actions and 600 calls a minute instead of 60 and 120. In every mode, one call scrolls up to 100 lines, repeats a key up to 100 times, types up to 2,000 characters and waits up to 30 seconds; longer calls would outlive the 55 seconds some agents wait for an answer.
 
@@ -145,7 +145,7 @@ Run `npm run test:background-live` on macOS with existing Accessibility permissi
 
 ## Dependable window workflows
 
-The Computer panel now includes a window inspector, exact-window preview, app/window grants, per-agent pause, control queue status, and a validated recipe editor. Stop stays above these controls. Previews are historical, bounded to 10 MB, and are cleared by local privacy controls. No continuous screen recording is added.
+The Computer panel keeps its state, the agent using the Mac, Stop, and waiting approvals at the top. Below are four tabs: **Agents** (modes, pause, and app or window limits), **Live control**, **Activity** (recent actions and the last screenshot), and **Tools** (window check, recipes, and Mac permissions). Previews are historical, bounded to 10 MB, and are cleared by local privacy controls. No continuous screen recording is added.
 
 ### Find, wait, act, verify
 
@@ -200,23 +200,23 @@ The Computer panel now includes a window inspector, exact-window preview, app/wi
 
 ### Capabilities and permissions
 
-Select a window in the Computer panel and inspect the capabilities actually advertised by its controls. Inspection is not a guarantee that every control supports every operation. Capture selected window returns only that window; a changed identity or privacy rule refuses the image.
+In **Tools > Check a window**, choose a window and press **Check controls** to see the capabilities its controls actually advertise. Inspection is not a guarantee that every control supports every operation. **Take a preview** returns only that window; a changed identity or privacy rule refuses the image.
 
-For an agent ID, grant only the selected app, grant only that exact process/window, deny all windows, or remove restrictions. Outside Bypass, restricted agents cannot use legacy foreground screenshot/coordinate tools because those cannot honor exact-window boundaries. Bypass ignores saved scope and app blocks; saved rules resume immediately when Bypass ends. A closed/restarted scoped window requires a fresh human grant. Host-user inspection is a human management surface, not execute-as-agent access.
+In **Agents**, open **More** on an agent (**Show agents from other workspaces** lists the rest) and choose a window to allow only that exact process/window or only its app. You can also allow no windows, remove the limit, or pause the agent. Outside Bypass, restricted agents cannot use legacy foreground screenshot/coordinate tools because those cannot honor exact-window boundaries. Bypass ignores saved scope and app blocks; saved rules resume immediately when Bypass ends. A closed/restarted scoped window requires a fresh human grant. Host-user inspection is a human management surface, not execute-as-agent access.
 
 Restrictions and recipes are stored in private `workflows.json` under Computerise plugin data. Missing file is initial unrestricted behavior. Outside Bypass, malformed or unreadable scope permissions deny desktop access; restore a valid backup before reloading. Bypass deliberately ignores application-scope denial, but never manual pause. Concurrent permission writes remain denied until the latest requested update succeeds. Before downgrading to a version without scopes, intentionally remove restrictions with the current version or leave Computerise disabled; an old version cannot enforce them.
 
 ### Live control
 
-The **Live control** card in the Computer panel starts one Codex agent for one window you pick. You type instructions, correct them while it works, and end the session there. It needs Codex installed and signed in, uses your Codex plan's fast tier (which uses the allowance quicker), and runs `gpt-6.1-terra`.
+The **Live control** tab in the Computer panel starts one Codex agent for one window you pick. You type instructions, correct them while it works, and end the session there. It needs Codex installed and signed in, uses your Codex plan's fast tier (which uses the allowance quicker), and runs `gpt-6.1-terra`.
 
 - **It acts without asking** in that window, including actions you cannot undo, such as sending or deleting. Command, Control and Option shortcuts still ask. Stop, Escape twice, pause, app blocks and the check for your own activity in the app still apply.
 - **What is sent.** The window's text (up to 200 controls and 20,000 characters with each instruction, more if the agent reads further) goes to OpenAI and stays in the agent's Paseo chat. No screenshots are sent.
-- **Corrections.** Sending while it works first cancels every action that has not run, then interrupts the agent, which reads the window again. An action already being sent may finish. Correct it in the card: a message typed in its chat does not cancel actions first. If a message may not have arrived, the agent's actions stay cancelled until you send again or end the session.
+- **Corrections.** Sending while it works first cancels every action that has not run, then interrupts the agent, which reads the window again. An action already being sent may finish. Correct it in the tab: a message typed in its chat does not cancel actions first. If a message may not have arrived, the agent's actions stay cancelled until you send again or end the session.
 - **Other tools are off.** Window text can carry instructions aimed at the agent, so it gets only `read_window`, `act_window` and `type_window`. Codex's shell, plugins, apps, browser, computer use, subagents, hooks and your configured MCP servers are switched off for it, and it runs in the macOS sandbox, which blocks other programs and every local port except Computerise's. MCP servers that Paseo or another plugin adds are removed before Codex sees them. Before a session, and again when Codex, its configuration or its MCP servers change, Computerise starts Codex the same way with a local stand-in for the model and reads the tools it offers. If anything else is there, the session does not start and the card names it. The sandbox does not restrict files or Unix sockets; the agent has no tool that opens either. A Codex command or home set for the provider in Paseo is refused if it differs from the one checked. Three Codex tools that only list or read MCP resources remain; Computerise offers no resources. Your Codex sign-in and configuration are not changed.
-- **It ends with the plugin.** Reloading, updating or disabling Computerise ends the session, because nothing would restrict the agent after that. If the plugin process is killed instead, end the session from the card once it is back; do not use the agent's chat while Computerise is off.
+- **It ends with the plugin.** Reloading, updating or disabling Computerise ends the session, because nothing would restrict the agent after that. If the plugin process is killed instead, end the session from the tab once it is back; do not use the agent's chat while Computerise is off.
 - **Limits.** One session at a time. Moving the mouse while it acts can make a step report an unknown result, and the agent then stops and says so. A dialog that opens as a separate window is out of reach. Apps that draw their own controls may not work. The sandbox command, `sandbox-exec`, is deprecated by Apple, and a Codex update can change its tools; in both cases a session does not start or reopen, rather than running unrestricted.
-- **Measured** on one simple test window through this card's calls: the first action finished in a median of 1.7 to 2.1 seconds in four runs of 10 instructions, and 40 of 40 corrections were followed. Real apps will be slower and less accurate.
+- **Measured** on one simple test window through this tab's calls: the first action finished in a median of 1.7 to 2.1 seconds in four runs of 10 instructions, and 40 of 40 corrections were followed. Real apps will be slower and less accurate.
 
 To check the installed Codex after an update, run `COMPUTERISE_CODEX_LIVE=1 npx vitest run server/codex-isolation.test.ts`.
 
@@ -230,7 +230,7 @@ Manual pause blocks an agent even in Bypass. Foreground input is refused while y
 
 Recent actions now retain up to 100 metadata entries, including target/window and accepted/verified outcome. Typed contents and preview images are not added to that history. Existing audit rotation remains in force.
 
-Recipes are saved and reviewed in the panel as validated JSON: up to 50 recipes, 20 steps, and 20 string parameters. Steps are act, wait, or verify with semantic selectors. `list_recipes` discovers definitions; `preview_recipe` substitutes validated parameters without desktop actions; `run_recipe` executes an immutable copy as the authenticated agent. Each action uses normal scope, mode, approval, limits and stale-target checks. The first error stops the recipe and reports completed steps; there is no automatic retry, rollback or restart resumption. Range actions remain interactive rather than recipe steps. Optional action-step conditions verify expected results before continuing.
+Recipes are saved and reviewed in **Tools > Recipes** as validated JSON: up to 50 recipes, 20 steps, and 20 string parameters. Steps are act, wait, or verify with semantic selectors. `list_recipes` discovers definitions; `preview_recipe` substitutes validated parameters without desktop actions; `run_recipe` executes an immutable copy as the authenticated agent. Each action uses normal scope, mode, approval, limits and stale-target checks. The first error stops the recipe and reports completed steps; there is no automatic retry, rollback or restart resumption. Range actions remain interactive rather than recipe steps. Optional action-step conditions verify expected results before continuing.
 
 These features do not make inaccessible canvas controls, arbitrary key chords, drag/hover or other Spaces safely automatable in the background. Unsupported behavior still refuses.
 

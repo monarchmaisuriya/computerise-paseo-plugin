@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.29.0] - 2026-12-30
+
+- A simpler Computer panel. Its state, the agent using the Mac, Stop and waiting approvals stay at the top, above four tabs: Agents, Live control, Activity and Tools.
+- Limits and pause are now on each agent, under More. You choose a window from a list instead of typing an agent ID.
+- Choosing Bypass in the panel changes nothing until you confirm its warning.
+- Recent actions show one line per action and the newest 10 first. Only failures use the warning colour.
+- The last deleted recipe can be restored with Undo until you close the panel.
+
 ## [0.28.1] - 2026-12-30
 
 - Fixes the installation. 0.28.0 could not be installed, because one file imported a type from a package that installed plugins do not have. It includes everything listed under 0.28.0.

@@ -172,7 +172,7 @@ export class LiveSessions {
     return this.answerInTime(api, "sending", async () => {
       await this.requireLive(api, agentId);
       this.requireScreen(agentId);
-      if (this.options.workflows.paused(agentId)) throw new Error("This agent is paused; resume it under Agent app/window access");
+      if (this.options.workflows.paused(agentId)) throw new Error("This agent is paused; resume it in the Computer panel: Agents, Show agents from other workspaces, then More on the agent");
       const mode = this.options.control.mode(agentId);
       if (mode !== "auto" && mode !== "ask") throw new Error(`The live agent's mode is ${mode}; set it to Automatic or Ask first`);
       const window = await this.requireUsable(await this.window(agentId));

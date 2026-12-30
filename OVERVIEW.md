@@ -57,7 +57,7 @@ This is accessibility-based background control, not universal event emulation. C
 
 ## Reliable workflows and supervision
 
-The Computer panel adds native-window capability inspection and selected-window previews, per-agent app or exact-window grants, pause controls, FIFO queue status, and a validated recipe editor. The expanded tools find controls by semantic properties, wait for conditions, and verify expected outcomes without repeating input. Typed menu/widget actions, bounded control-tree pagination and long-field text ranges expand supported accessibility workflows.
+The Computer panel keeps status, Stop and waiting approvals at the top, above four tabs. **Agents** holds modes, pause, and app or exact-window limits; **Live control** runs one agent in one window; **Activity** shows recent actions and the last screenshot; **Tools** holds the window check and previews, a validated recipe editor, and Mac permissions. The expanded tools find controls by semantic properties, wait for conditions, and verify expected outcomes without repeating input. Typed menu/widget actions, bounded control-tree pagination and long-field text ranges expand supported accessibility workflows.
 
 Outside Bypass, scope applies to discovery, reads, previews, input and recipes, and scoped agents cannot use legacy foreground tools. Bypass ignores saved restrictions without deleting them. Human-managed scopes and recipes are stored privately in workflows.json. Unreadable scope denies access outside Bypass; manual pause remains enforced in every mode. Before downgrading to a release without scopes, intentionally remove restrictions or leave the plugin disabled.
 
@@ -69,7 +69,7 @@ Recipes are inert until an authenticated agent runs them. Preview executes no de
 
 ## Live control
 
-The Live control card starts one Codex agent for one window you pick, on your own Codex plan. It acts in that window without asking, including actions that cannot be undone. The window's text goes to OpenAI and stays in the agent's Paseo chat. A correction cancels actions that have not run before it is delivered.
+The Live control tab starts one Codex agent for one window you pick, on your own Codex plan. It acts in that window without asking, including actions that cannot be undone. The window's text goes to OpenAI and stays in the agent's Paseo chat. A correction cancels actions that have not run before it is delivered.
 
 The agent gets three window tools. Codex starts with its shell, plugins, apps, browser, computer use, subagents, hooks and configured MCP servers switched off, inside the macOS sandbox. Before a session, Computerise starts Codex locally without contacting OpenAI and checks the tools it offers; a session does not start if it finds others. Reloading or disabling Computerise ends the session. It reads Codex's `config.toml` for MCP server names and never changes it.
 
