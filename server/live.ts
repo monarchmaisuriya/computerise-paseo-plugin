@@ -1,5 +1,4 @@
 import { mkdir, realpath } from "node:fs/promises";
-import type { PaseoApi } from "@getpaseo/client";
 import { z } from "zod";
 import type { Mode, Settings } from "../shared/contracts";
 import { LIVE_METADATA_KEY, type LiveSession, type LiveStatus } from "../shared/live";
@@ -7,6 +6,7 @@ import type { WorkflowStore } from "./access";
 import { type BackgroundState, type BackgroundWindow, describeBackground } from "./background";
 import type { MacEngine } from "./engine";
 import { readJsonFile, writeJsonFile } from "./json-file";
+import type { PaseoApi } from "./paseo-types";
 import { blockLevel, type ControlStore, type Lease } from "./policy";
 import { scopeAllows } from "./workflows";
 
